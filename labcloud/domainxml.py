@@ -11,6 +11,7 @@ _TEMPLATE = """<domain type='kvm'>
   <uuid>{uuid}</uuid>
   <memory unit='MiB'>{ram_mb}</memory>
   <vcpu>{vcpu}</vcpu>
+  <cpu mode='host-passthrough' check='none'/>
   <os>
     <type arch='x86_64'>hvm</type>
     <boot dev='hd'/>
@@ -38,6 +39,7 @@ _TEMPLATE = """<domain type='kvm'>
         <range start='{ssh_port}' to='22'/>
       </portForward>
     </interface>
+    <graphics type='vnc' listen='127.0.0.1' autoport='yes'/>
     <serial type='pty'>
       <target port='0'/>
     </serial>
