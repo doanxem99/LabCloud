@@ -6,6 +6,7 @@ import json
 import sqlite3
 import time
 import uuid
+from dataclasses import dataclass
 
 from labcloud.config import (
     DEFAULT_GUEST_RAM_BUDGET_MB,
@@ -18,6 +19,16 @@ from labcloud.validate import MachineSize
 QUOTA_STATES = ("creating", "running", "stopped")
 RAM_STATES = ("creating", "running")
 CLOSED_STATES = ("deleting", "deleted")
+
+
+@dataclass(frozen=True)
+class Limits:
+    """Quota and host-port bounds, usually built from Settings."""
+
+    per_user_limit: int = DEFAULT_PER_USER_LIMIT
+    ram_budget_mb: int = DEFAULT_GUEST_RAM_BUDGET_MB
+    port_start: int = DEFAULT_SSH_PORT_START
+    port_end: int = DEFAULT_SSH_PORT_END
 
 
 class QuotaExceeded(Exception):
@@ -90,7 +101,7 @@ def reserved_ram_mb(conn: sqlite3.Connection) -> int:
     return conn.execute(sql, RAM_STATES).fetchone()[0]
 
 
-def _find_free_port(conn: sqlite3.Connection) -> int | None:
+def _find_free_port(conn: sqlite3.Connection, limits: Limits) -> int | None:
     used = {
         row["ssh_port"]
         for row in conn.execute("SELECT ssh_port FROM machines WHERE ssh_port IS NOT NULL")
@@ -98,7 +109,7 @@ def _find_free_port(conn: sqlite3.Connection) -> int | None:
     return next(
         (
             port
-            for port in range(DEFAULT_SSH_PORT_START, DEFAULT_SSH_PORT_END + 1)
+            for port in range(limits.port_start, limits.port_end + 1)
             if port not in used
         ),
         None,
@@ -117,24 +128,26 @@ def create_machine(
     ssh_user: str,
     now: int,
     bypass_user_limit: bool = False,
+    limits: Limits | None = None,
 ) -> tuple[int, int]:
+    limits = limits or Limits()
     conn.execute("BEGIN IMMEDIATE")
     try:
         if conn.execute(
             "SELECT 1 FROM machines WHERE owner_id = ? AND name = ?", (owner_id, name)
         ).fetchone():
             raise DuplicateMachineName(f"machine {name!r} already exists")
-        if not bypass_user_limit and machine_count_for_user(conn, owner_id) >= DEFAULT_PER_USER_LIMIT:
-            raise QuotaExceeded(f"user {owner_id} already has {DEFAULT_PER_USER_LIMIT} machines")
+        if not bypass_user_limit and machine_count_for_user(conn, owner_id) >= limits.per_user_limit:
+            raise QuotaExceeded(f"user {owner_id} already has {limits.per_user_limit} machines")
         ram_mb = reserved_ram_mb(conn) + size.ram_mb
-        if ram_mb > DEFAULT_GUEST_RAM_BUDGET_MB:
+        if ram_mb > limits.ram_budget_mb:
             raise QuotaExceeded(
-                f"RAM budget exceeded: {ram_mb} MB > {DEFAULT_GUEST_RAM_BUDGET_MB} MB"
+                f"RAM budget exceeded: {ram_mb} MB > {limits.ram_budget_mb} MB"
             )
-        ssh_port = _find_free_port(conn)
+        ssh_port = _find_free_port(conn, limits)
         if ssh_port is None:
             raise NoFreePort(
-                f"no free SSH port in {DEFAULT_SSH_PORT_START}-{DEFAULT_SSH_PORT_END}"
+                f"no free SSH port in {limits.port_start}-{limits.port_end}"
             )
         machine_id = conn.execute(
             "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, ssh_port,"
@@ -245,9 +258,10 @@ def claim_next_job(
     return conn.execute(
         "UPDATE jobs SET state='running', locked_at=?, started_at=COALESCE(started_at, ?),"
         " attempts=attempts+1"
-        " WHERE id = (SELECT id FROM jobs WHERE state='queued' ORDER BY id LIMIT 1)"
+        " WHERE id = (SELECT id FROM jobs WHERE state='queued'"
+        " AND (locked_at IS NULL OR locked_at <= ?) ORDER BY id LIMIT 1)"
         " RETURNING *",
-        (now, now),
+        (now, now, now),
     ).fetchone()
 
 

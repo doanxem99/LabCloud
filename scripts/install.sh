@@ -118,6 +118,7 @@ per_user = 2
 
 [timing]
 create_timeout_s = 120
+job_poll_interval_s = 2
 poll_interval_s = 60
 alert_repeat_s = 21600
 EOF

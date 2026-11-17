@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 
 JOB_LEASE_S = 300
 DELETE_ATTEMPTS = 3
+RETRY_BACKOFF_S = 30
 
 
 def spec_from_row(row: sqlite3.Row, settings: Settings) -> MachineSpec:
@@ -61,6 +62,16 @@ class Provisioner:
         job = repo.claim_next_job(self.conn, self._now(), JOB_LEASE_S)
         if job is None:
             return False
+        log.info(
+            "job claimed",
+            extra={
+                "fields": {
+                    "job_id": job["id"],
+                    "kind": job["kind"],
+                    "machine_id": job["machine_id"],
+                }
+            },
+        )
         self._run_job(job)
         return True
 
@@ -76,7 +87,7 @@ class Provisioner:
             )
             row = repo.get_machine(self.conn, job["machine_id"])
             if row is None:
-                self._fail_orphan_job(job["id"], f"machine {job['machine_id']} is gone")
+                self._fail_orphan_job(job, f"machine {job['machine_id']} is gone")
                 continue
             if row["state"] == "deleting":
                 # A delete requested during the stalled create owns the cleanup.
@@ -100,12 +111,11 @@ class Provisioner:
                     now,
                     last_error="delete job lost its lease",
                 )
-            repo.finish_job(
-                self.conn, job["id"], "failed", now, error="delete job lost its lease"
-            )
+            self._finish(job, "failed", "delete job lost its lease", now)
             return
         self.conn.execute(
-            "UPDATE jobs SET state = 'queued', locked_at = NULL WHERE id = ?", (job["id"],)
+            "UPDATE jobs SET state = 'queued', locked_at = ? WHERE id = ?",
+            (now + RETRY_BACKOFF_S * max(job["attempts"], 1), job["id"]),
         )
 
     def _reconcile_running(self, row: sqlite3.Row, now: int) -> None:
@@ -116,7 +126,11 @@ class Provisioner:
             # A transient driver error must not fail a machine that may still run.
             log.warning("cannot read domain state for machine %s", row["id"], exc_info=True)
             return
-        if state == "running":
+        if state in ("running", "unknown"):
+            if state == "unknown":
+                log.warning(
+                    "domain state unknown for machine %s; leaving it running", row["id"]
+                )
             return
         if state == "stopped":
             try:
@@ -136,13 +150,35 @@ class Provisioner:
                     pass
             except Exception:  # a bad job or DB hiccup must not kill the worker
                 log.exception("provisioner iteration failed")
-            time.sleep(self.settings.poll_interval_s)
+            time.sleep(self.settings.job_poll_interval_s)
 
-    def _fail_orphan_job(self, job_id: int, error: str) -> None:
+    def _fail_orphan_job(self, job: sqlite3.Row, error: str) -> None:
         try:
-            repo.finish_job(self.conn, job_id, "failed", self._now(), error=error)
+            self._finish(job, "failed", error)
         except Exception:
-            log.exception("cannot fail job %s", job_id)
+            log.exception("cannot fail job %s", job["id"])
+
+    def _finish(
+        self,
+        job: sqlite3.Row,
+        state: str,
+        error: str | None = None,
+        now: int | None = None,
+    ) -> None:
+        """Finish a job and emit the matching one-line JSON transition."""
+        repo.finish_job(
+            self.conn, job["id"], state, self._now() if now is None else now, error=error
+        )
+        if state not in ("done", "failed"):
+            return
+        fields = {
+            "job_id": job["id"],
+            "kind": job["kind"],
+            "machine_id": job["machine_id"],
+        }
+        if state == "failed":
+            fields["error"] = error
+        log.info(f"job {state}", extra={"fields": fields})
 
     def _run_job(self, job: sqlite3.Row) -> None:
         if job["kind"] == "delete":
@@ -150,11 +186,11 @@ class Provisioner:
             return
         row = repo.get_machine(self.conn, job["machine_id"])
         if row is None:
-            self._fail_orphan_job(job["id"], f"machine {job['machine_id']} is gone")
+            self._fail_orphan_job(job, f"machine {job['machine_id']} is gone")
             return
         if job["kind"] != "create":
             # An unknown kind must not touch the machine.
-            self._fail_orphan_job(job["id"], f"unsupported job kind: {job['kind']}")
+            self._fail_orphan_job(job, f"unsupported job kind: {job['kind']}")
             return
         if row["state"] in ("deleting", "deleted"):
             # Deletion won: the queued create is obsolete.
@@ -169,12 +205,12 @@ class Provisioner:
     def _delete_job(self, job: sqlite3.Row, now: int) -> None:
         row = repo.get_machine(self.conn, job["machine_id"])
         if row is None:
-            self._fail_orphan_job(job["id"], f"machine {job['machine_id']} is gone")
+            self._fail_orphan_job(job, f"machine {job['machine_id']} is gone")
             return
-        if row["state"] != "deleting":
-            # Only request_delete puts a machine in 'deleting'; anything else is bogus.
+        if row["state"] not in ("deleting", "running"):
+            # Only request_delete queues delete jobs; anything else is bogus.
             self._fail_orphan_job(
-                job["id"], f"machine {row['id']} is {row['state']}, not deleting"
+                job, f"machine {row['id']} is {row['state']}, not deleting"
             )
             return
         self.conn.execute(
@@ -192,7 +228,7 @@ class Provisioner:
             return
         repo.free_port(self.conn, row["id"])
         repo.set_machine(self.conn, row["id"], "deleted", now)
-        repo.finish_job(self.conn, job["id"], "done", now)
+        self._finish(job, "done", now=now)
 
     def _delete_failed(
         self, job: sqlite3.Row, row: sqlite3.Row, error: Exception, now: int
@@ -201,12 +237,14 @@ class Provisioner:
         log.warning("delete job %s failed: %s", job["id"], message)
         if job["attempts"] >= DELETE_ATTEMPTS:
             repo.set_machine(self.conn, row["id"], "failed", now, last_error=message)
-            repo.finish_job(self.conn, job["id"], "failed", now, error=message)
+            self._finish(job, "failed", message, now)
             return
         # Keep the machine closing and the port held: the domain may still exist.
+        # A short backoff stops the drain loop from burning every attempt at once.
         repo.set_machine(self.conn, row["id"], "deleting", now, last_error=message)
         self.conn.execute(
-            "UPDATE jobs SET state = 'queued', locked_at = NULL WHERE id = ?", (job["id"],)
+            "UPDATE jobs SET state = 'queued', locked_at = ? WHERE id = ?",
+            (now + RETRY_BACKOFF_S * job["attempts"], job["id"]),
         )
 
     def _safe_compensate(
@@ -238,17 +276,35 @@ class Provisioner:
             raise TimeoutError(
                 f"guest was not ready after {self.settings.create_timeout_s}s"
             )
+        current = repo.get_machine(self.conn, row["id"])
+        if current is not None and current["state"] == "deleting":
+            # A delete arrived while the create ran: finish the create first so the
+            # queued delete owns the machine and its cleanup.
+            self._finish(job, "done")
+            return
         repo.set_machine(self.conn, row["id"], "running", self._now())
-        repo.finish_job(self.conn, job["id"], "done", self._now())
+        self._finish(job, "done")
 
     def _compensate(
         self, job: sqlite3.Row, row: sqlite3.Row, spec: MachineSpec, error: str
     ) -> None:
         log.warning("job %s failed: %s", job["id"], error)
+        current = repo.get_machine(self.conn, row["id"])
+        if current is not None and current["state"] == "deleting":
+            # The delete job owns the machine now; leave its state and cleanup alone.
+            self._finish(job, "failed", error)
+            return
         try:
             self.driver.destroy(spec)
-        except Exception:
+        except Exception as destroy_error:
             log.exception("destroy failed for machine %s", row["id"])
+            # The domain may still exist: keep the files and the port for a retry.
+            message = f"{error}; cleanup failed: {destroy_error}"
+            repo.set_machine(
+                self.conn, row["id"], "failed", self._now(), last_error=message
+            )
+            self._finish(job, "failed", message)
+            return
         try:
             remove_files(spec.overlay_path, spec.seed_path)
         except Exception:
@@ -258,7 +314,7 @@ class Provisioner:
         except Exception:
             log.exception("port cleanup failed for machine %s", row["id"])
         repo.set_machine(self.conn, row["id"], "failed", self._now(), last_error=error)
-        repo.finish_job(self.conn, job["id"], "failed", self._now(), error=error)
+        self._finish(job, "failed", error)
 
 
 def main() -> None:

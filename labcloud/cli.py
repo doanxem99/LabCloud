@@ -9,6 +9,7 @@ from labcloud.config import load_settings
 from labcloud.db import connect, init_db
 from labcloud.repo import create_user, get_user_by_username
 from labcloud.security import hash_password
+from labcloud.validate import validate_username
 
 MIN_ADMIN_PASSWORD = 8
 TEST_USER_PASSWORD = "labcloud-test"
@@ -19,6 +20,7 @@ class SeedError(ValueError):
 
 
 def seed_admin(conn, username: str, password: str) -> int:
+    username = validate_username(username)
     if len(password) < MIN_ADMIN_PASSWORD:
         raise ValueError(f"admin password must be at least {MIN_ADMIN_PASSWORD} characters")
     if get_user_by_username(conn, username) is not None:

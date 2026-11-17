@@ -1,9 +1,11 @@
+import logging
+
 import pytest
 
 from conftest import FakeDriver, TEST_PUBKEY, make_machine
 from labcloud import provisioner
 from labcloud.provisioner import Provisioner, spec_from_row
-from labcloud.repo import get_machine
+from labcloud.repo import get_machine, request_delete
 
 
 def _job(conn, job_id):
@@ -117,7 +119,58 @@ def test_run_forever_sleeps_when_idle(monkeypatch, conn, settings, fake_storage)
     p = Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True)
     with pytest.raises(_Stop) as exc:
         p.run_forever()
-    assert exc.value.args[0] == settings.poll_interval_s
+    assert exc.value.args[0] == settings.job_poll_interval_s
+
+
+def test_destroy_failure_keeps_files_and_port(
+    conn, settings, user_id, fake_storage, caplog
+):
+    machine_id, job_id = make_machine(conn, user_id, "web-1")
+    driver = FakeDriver(fail_create=True, fail_destroy=True)
+    p = Provisioner(conn, driver, settings, wait_ready=lambda **kw: True)
+
+    with caplog.at_level(logging.INFO, logger="labcloud.provisioner"):
+        assert p.run_once() is True
+
+    failed = next(r for r in caplog.records if r.getMessage() == "job failed")
+    assert failed.fields["job_id"] == job_id
+    assert "destroy boom" in failed.fields["error"]
+
+    row = get_machine(conn, machine_id)
+    job = _job(conn, job_id)
+    assert row["state"] == "failed"
+    assert row["ssh_port"] == 2201
+    assert "boom" in row["last_error"]
+    assert "destroy boom" in row["last_error"]
+    assert job["state"] == "failed" and "destroy boom" in job["error"]
+    assert fake_storage["removed"] == []
+
+    # A later delete job retries the cleanup that compensation could not finish.
+    request_delete(conn, machine_id, user_id, False, now=3)
+    retry = Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True)
+    assert retry.run_once() is True
+    row = get_machine(conn, machine_id)
+    assert row["state"] == "deleted" and row["ssh_port"] is None
+    assert fake_storage["removed"]
+
+
+def test_job_claim_done_and_failure_are_logged(
+    conn, settings, user_id, fake_storage, caplog
+):
+    machine_id, job_id = make_machine(conn, user_id, "web-1")
+    p = Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True)
+    with caplog.at_level(logging.INFO, logger="labcloud.provisioner"):
+        assert p.run_once() is True
+
+    claimed = next(r for r in caplog.records if r.getMessage() == "job claimed")
+    assert claimed.fields == {
+        "job_id": job_id,
+        "kind": "create",
+        "machine_id": machine_id,
+    }
+    done = next(r for r in caplog.records if r.getMessage() == "job done")
+    assert done.fields["job_id"] == job_id
+    assert done.fields["machine_id"] == machine_id
 
 
 def test_compensation_repo_error_does_not_escape(

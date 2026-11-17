@@ -13,6 +13,7 @@ DEFAULT_SSH_PORT_END = 2299
 DEFAULT_GUEST_RAM_BUDGET_MB = 8192
 DEFAULT_PER_USER_LIMIT = 2
 DEFAULT_CREATE_TIMEOUT_S = 120
+DEFAULT_JOB_POLL_INTERVAL_S = 2
 DEFAULT_POLL_INTERVAL_S = 60
 DEFAULT_ALERT_REPEAT_S = 6 * 60 * 60
 
@@ -31,6 +32,7 @@ class Settings:
     guest_ram_budget_mb: int = DEFAULT_GUEST_RAM_BUDGET_MB
     per_user_limit: int = DEFAULT_PER_USER_LIMIT
     create_timeout_s: int = DEFAULT_CREATE_TIMEOUT_S
+    job_poll_interval_s: int = DEFAULT_JOB_POLL_INTERVAL_S
     poll_interval_s: int = DEFAULT_POLL_INTERVAL_S
     alert_repeat_s: int = DEFAULT_ALERT_REPEAT_S
 
@@ -68,6 +70,9 @@ def load_settings(path: Path | None = None) -> Settings:
         guest_ram_budget_mb=int(quota.get("ram_budget_mb", DEFAULT_GUEST_RAM_BUDGET_MB)),
         per_user_limit=int(quota.get("per_user", DEFAULT_PER_USER_LIMIT)),
         create_timeout_s=int(timing.get("create_timeout_s", DEFAULT_CREATE_TIMEOUT_S)),
+        job_poll_interval_s=int(
+            timing.get("job_poll_interval_s", DEFAULT_JOB_POLL_INTERVAL_S)
+        ),
         poll_interval_s=int(timing.get("poll_interval_s", DEFAULT_POLL_INTERVAL_S)),
         alert_repeat_s=int(timing.get("alert_repeat_s", DEFAULT_ALERT_REPEAT_S)),
     )

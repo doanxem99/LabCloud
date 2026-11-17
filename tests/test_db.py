@@ -22,6 +22,7 @@ def test_load_settings_from_toml(tmp_path):
     s = load_settings(cfg)
     assert s.db_path == tmp_path / "l.db"
     assert s.ssh_port_start == 2201 and s.guest_ram_budget_mb == 8192
+    assert s.job_poll_interval_s == 2 and s.poll_interval_s == 60
 
 
 def test_json_log_line_has_component_and_message():

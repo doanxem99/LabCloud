@@ -58,9 +58,16 @@ def test_main_seed_admin_prompts_without_env(conn, settings, monkeypatch):
         return "correct-horse"
 
     monkeypatch.setattr("labcloud.cli.getpass.getpass", fake_getpass)
-    assert main(["seed-admin", "--username", "root"]) == 0
+    assert main(["seed-admin", "--username", "admin"]) == 0
     assert prompts
-    assert get_user_by_username(conn, "root")["role"] == "admin"
+    assert get_user_by_username(conn, "admin")["role"] == "admin"
+
+
+@pytest.mark.parametrize("username", ["root", "labcloud", "Bad Name"])
+def test_seed_admin_rejects_reserved_or_invalid_username(conn, username):
+    with pytest.raises(ValueError):
+        seed_admin(conn, username, "correct-horse")
+    assert get_user_by_username(conn, username) is None
 
 
 def test_main_seed_admin_short_password_fails(conn, settings, monkeypatch, capsys):

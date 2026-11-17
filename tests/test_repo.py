@@ -8,6 +8,7 @@ from labcloud.db import connect
 from labcloud.repo import (
     DuplicateMachineName,
     Forbidden,
+    Limits,
     NoFreePort,
     NotFound,
     QuotaExceeded,
@@ -96,6 +97,29 @@ def test_lowest_free_port(conn, user_id):
     a, _ = make_machine(conn, user_id, "alpha")
     b, _ = make_machine(conn, user_id, "bravo")
     assert (_row(conn, a)["ssh_port"], _row(conn, b)["ssh_port"]) == (2201, 2202)
+
+
+def test_custom_limits_control_quota_and_port_range(conn, user_id):
+    limits = Limits(
+        per_user_limit=10, ram_budget_mb=8192, port_start=3000, port_end=3001
+    )
+    first, _ = make_machine(conn, user_id, "alpha", limits=limits)
+    second, _ = make_machine(conn, user_id, "bravo", limits=limits)
+    assert (_row(conn, first)["ssh_port"], _row(conn, second)["ssh_port"]) == (3000, 3001)
+    with pytest.raises(NoFreePort):
+        make_machine(conn, user_id, "charlie", limits=limits)
+
+    tight = Limits(
+        per_user_limit=1, ram_budget_mb=8192, port_start=3000, port_end=3001
+    )
+    with pytest.raises(QuotaExceeded):
+        make_machine(conn, user_id, "delta", limits=tight)
+
+    roomy = Limits(
+        per_user_limit=10, ram_budget_mb=1024, port_start=3000, port_end=3001
+    )
+    with pytest.raises(QuotaExceeded):
+        make_machine(conn, user_id, "echo", limits=roomy)
 
 
 def test_duplicate_machine_name(conn, user_id):
