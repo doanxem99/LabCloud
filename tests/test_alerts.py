@@ -36,13 +36,16 @@ def test_repeat_fires_at_exact_boundary(conn, machine_id):
     assert [e.kind for e in evaluate(conn, machine_id, p, now=100 + 21600)] == ["fire"]
 
 
-def test_escalation_fires_immediately(conn, machine_id):
+def test_escalation_fires_without_a_false_recovery(conn, machine_id):
     evaluate(conn, machine_id, Probe(True, 90, True, 0, None), now=100)
     events = evaluate(conn, machine_id, Probe(True, 95, True, 0, None), now=101)
-    assert sorted((e.kind, e.severity) for e in events) == [
-        ("fire", "critical"),
-        ("resolve", "warning"),
-    ]
+    assert [(e.kind, e.severity) for e in events] == [("fire", "critical")]
+
+
+def test_downgrade_fires_without_a_false_recovery(conn, machine_id):
+    evaluate(conn, machine_id, Probe(True, 95, True, 0, None), now=100)
+    events = evaluate(conn, machine_id, Probe(True, 90, True, 0, None), now=101)
+    assert [(e.kind, e.severity) for e in events] == [("fire", "warning")]
 
 
 def test_escalation_resolves_old_row_and_fires_new(conn, machine_id):

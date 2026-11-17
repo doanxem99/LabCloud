@@ -4,6 +4,19 @@ from labcloud.domainxml import domain_xml
 from labcloud.driver import MachineSpec
 
 
+def _spec(tmp_path, uuid: str, name: str) -> MachineSpec:
+    return MachineSpec(
+        uuid=uuid,
+        name=name,
+        vcpu=1,
+        ram_mb=1024,
+        disk_gb=10,
+        ssh_port=2201,
+        overlay_path=tmp_path / "v.qcow2",
+        seed_path=tmp_path / "s.iso",
+    )
+
+
 def make_spec(tmp_path):
     return MachineSpec(
         uuid="11111111-1111-1111-1111-111111111111",
@@ -26,6 +39,19 @@ def test_domain_xml_has_size_disk_and_forwarded_ssh(tmp_path):
     assert "type='user'" in xml
     assert "start='2201'" in xml and "to='22'" in xml
     assert "virtio" in xml
+
+
+def test_domain_name_is_uuid_based_and_title_keeps_human_name(tmp_path):
+    first = ET.fromstring(
+        domain_xml(_spec(tmp_path, "11111111-1111-1111-1111-111111111111", "same"))
+    )
+    second = ET.fromstring(
+        domain_xml(_spec(tmp_path, "22222222-2222-2222-2222-222222222222", "same"))
+    )
+    assert first.findtext("name") == "labcloud-11111111-1111-1111-1111-111111111111"
+    assert second.findtext("name") == "labcloud-22222222-2222-2222-2222-222222222222"
+    assert first.findtext("name") != second.findtext("name")
+    assert first.findtext("title") == second.findtext("title") == "same"
 
 
 def test_domain_xml_is_kvm_with_virtio_disk_readonly_seed_and_serial(tmp_path):

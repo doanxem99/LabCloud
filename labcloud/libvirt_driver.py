@@ -58,13 +58,12 @@ class LibvirtDriver:
         domain.create()
 
     def state(self, spec: MachineSpec) -> str:
-        try:
-            domain = self._lookup(spec)
-            if domain is None:
-                return "missing"
-            return self._states.get(domain.state()[0], "unknown")
-        except self._libvirt.libvirtError:
-            return "unknown"
+        # Only a truly absent domain is "missing". Every other libvirt error is
+        # transient and must reach the caller, which leaves the machine running.
+        domain = self._lookup(spec)
+        if domain is None:
+            return "missing"
+        return self._states.get(domain.state()[0], "unknown")
 
     def _lookup(self, spec: MachineSpec):
         try:

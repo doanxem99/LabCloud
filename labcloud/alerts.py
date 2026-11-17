@@ -116,14 +116,11 @@ def evaluate(
             same = [row for row in check_rows if row["severity"] == severity]
             for row in check_rows:
                 if row["severity"] != severity:
+                    # Escalation or downgrade: retire the old row silently. The new
+                    # severity fires below; only a cleared condition sends resolve.
                     conn.execute(
                         "UPDATE alerts SET state = 'resolved', resolved_at = ? WHERE id = ?",
                         (now, row["id"]),
-                    )
-                    events.append(
-                        AlertEvent(
-                            machine_id, check, row["severity"], row["detail"] or "", "resolve"
-                        )
                     )
 
             if same:

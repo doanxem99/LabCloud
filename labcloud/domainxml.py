@@ -6,7 +6,8 @@ from labcloud.driver import MachineSpec
 # (start on the host, optional to on the guest). portForward itself only works
 # with the passt user-network backend.
 _TEMPLATE = """<domain type='kvm'>
-  <name>{name}</name>
+  <name>labcloud-{uuid}</name>
+  <title>{name}</title>
   <uuid>{uuid}</uuid>
   <memory unit='MiB'>{ram_mb}</memory>
   <vcpu>{vcpu}</vcpu>
