@@ -19,9 +19,9 @@ class FakeDriver:
         self.destroyed = []
 
     def create(self, spec):
+        self.created.append(spec)
         if self.fail_create:
             raise RuntimeError("boom")
-        self.created.append(spec)
 
     def destroy(self, spec):
         self.destroyed.append(spec)

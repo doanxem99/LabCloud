@@ -36,8 +36,10 @@ def test_create_failure_cleans_up_and_marks_failed(conn, settings, user_id, fake
     assert row["state"] == "failed" and "boom" in row["last_error"]
     assert job["state"] == "failed" and job["error"]
     assert row["ssh_port"] is None
-    assert driver.destroyed  # compensation called
-    assert fake_storage["removed"]  # overlay and seed cleaned
+    assert driver.destroyed == driver.created
+    overlay = settings.images_dir / f"{row['domain_uuid']}.qcow2"
+    seed = settings.images_dir / f"{row['domain_uuid']}-seed.iso"
+    assert sorted(fake_storage["removed"]) == sorted([overlay, seed])
 
 
 def test_create_timeout_fails_job(conn, settings, user_id, fake_storage):
@@ -54,9 +56,12 @@ def test_stale_create_job_is_compensated_not_retried(conn, settings, user_id, fa
     driver = FakeDriver()
     p = Provisioner(conn, driver, settings, now=lambda: 1000)
     p.reconcile()
-    assert get_machine(conn, machine_id)["state"] == "failed"
+    row = get_machine(conn, machine_id)
+    assert row["state"] == "failed"
+    assert row["ssh_port"] is None
     assert conn.execute("SELECT attempts FROM jobs WHERE id=?", (job_id,)).fetchone()[0] == 1
     assert driver.created == []  # never retried
+    assert len(driver.destroyed) == 1
     assert _job(conn, job_id)["state"] == "failed"
 
 
@@ -113,3 +118,29 @@ def test_run_forever_sleeps_when_idle(monkeypatch, conn, settings, fake_storage)
     with pytest.raises(_Stop) as exc:
         p.run_forever()
     assert exc.value.args[0] == settings.poll_interval_s
+
+
+def test_compensation_repo_error_does_not_escape(
+    monkeypatch, conn, settings, user_id, fake_storage
+):
+    make_machine(conn, user_id, "web-1")
+
+    def _explode(*args, **kwargs):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(provisioner.repo, "set_machine", _explode)
+    p = Provisioner(conn, FakeDriver(fail_create=True), settings, wait_ready=lambda **kw: True)
+    assert p.run_once() is True
+
+
+def test_run_forever_survives_a_failed_iteration(
+    monkeypatch, conn, settings, fake_storage
+):
+    def _explode():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(provisioner.time, "sleep", lambda s: (_ for _ in ()).throw(_Stop(s)))
+    p = Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True)
+    p.reconcile = _explode
+    with pytest.raises(_Stop):
+        p.run_forever()

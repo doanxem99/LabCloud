@@ -73,49 +73,50 @@ class Provisioner:
             )
             row = repo.get_machine(self.conn, job["machine_id"])
             if row is None:
-                repo.finish_job(
-                    self.conn,
-                    job["id"],
-                    "failed",
-                    now,
-                    error=f"machine {job['machine_id']} is gone",
-                )
+                self._fail_orphan_job(job["id"], f"machine {job['machine_id']} is gone")
                 continue
-            self._compensate(job, row, spec_from_row(row, self.settings), "stale create job")
+            self._safe_compensate(
+                job, row, spec_from_row(row, self.settings), "stale create job"
+            )
 
     def run_forever(self) -> None:
         while True:
-            self.reconcile()
-            while self.run_once():
-                pass
+            try:
+                self.reconcile()
+                while self.run_once():
+                    pass
+            except Exception:  # a bad job or DB hiccup must not kill the worker
+                log.exception("provisioner iteration failed")
             time.sleep(self.settings.poll_interval_s)
+
+    def _fail_orphan_job(self, job_id: int, error: str) -> None:
+        try:
+            repo.finish_job(self.conn, job_id, "failed", self._now(), error=error)
+        except Exception:
+            log.exception("cannot fail job %s", job_id)
 
     def _run_job(self, job: sqlite3.Row) -> None:
         row = repo.get_machine(self.conn, job["machine_id"])
         if row is None:
-            repo.finish_job(
-                self.conn,
-                job["id"],
-                "failed",
-                self._now(),
-                error=f"machine {job['machine_id']} is gone",
-            )
+            self._fail_orphan_job(job["id"], f"machine {job['machine_id']} is gone")
             return
         spec = spec_from_row(row, self.settings)
         if job["kind"] != "create":
             # Delete jobs belong to their own handler; failing one must not touch the machine.
-            repo.finish_job(
-                self.conn,
-                job["id"],
-                "failed",
-                self._now(),
-                error=f"unsupported job kind: {job['kind']}",
-            )
+            self._fail_orphan_job(job["id"], f"unsupported job kind: {job['kind']}")
             return
         try:
             self._create(job, row, spec)
         except Exception as error:  # a job error never escapes run_once
-            self._compensate(job, row, spec, str(error))
+            self._safe_compensate(job, row, spec, str(error))
+
+    def _safe_compensate(
+        self, job: sqlite3.Row, row: sqlite3.Row, spec: MachineSpec, error: str
+    ) -> None:
+        try:
+            self._compensate(job, row, spec, error)
+        except Exception:
+            log.exception("compensation failed for job %s", job["id"])
 
     def _create(self, job: sqlite3.Row, row: sqlite3.Row, spec: MachineSpec) -> None:
         create_overlay(self.settings.base_image, spec.overlay_path, spec.disk_gb)
