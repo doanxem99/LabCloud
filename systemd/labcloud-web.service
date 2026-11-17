@@ -1,0 +1,23 @@
+[Unit]
+Description=LabCloud web interface
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=labcloud-web
+Group=labcloud
+UMask=0002
+Environment=LABCLOUD_CONFIG=/etc/labcloud/web.toml
+WorkingDirectory=/opt/labcloud
+ExecStart=/opt/labcloud/.venv/bin/uvicorn labcloud.web.app:create_app --factory --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=full
+ReadWritePaths=/var/lib/labcloud
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

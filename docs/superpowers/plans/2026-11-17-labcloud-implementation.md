@@ -43,7 +43,7 @@
 - Modify: none
 
 **Interfaces:**
-- Produces: `Settings` dataclass fields exactly `db_path: Path`, `images_dir: Path`, `base_image: Path`, `management_key: Path`, `session_secret: str`, `telegram_bot_token: str | None`, `telegram_chat_id: str | None`, `ssh_port_start: int`, `ssh_port_end: int`, `guest_ram_budget_mb: int`, `per_user_limit: int`, `create_timeout_s: int`, `poll_interval_s: int`, `alert_repeat_s: int`.
+- Produces: `Settings` dataclass fields exactly `db_path: Path`, `images_dir: Path`, `base_image: Path`, `management_key: Path`, `session_secret: str`, `telegram_bot_token: str | None`, `telegram_chat_id: str | None`, `ssh_port_start: int`, `ssh_port_end: int`, `guest_ram_budget_mb: int`, `per_user_limit: int`, `create_timeout_s: int`, `job_poll_interval_s: int`, `poll_interval_s: int`, `alert_repeat_s: int`.
 - Produces: `load_settings(path: Path | None = None) -> Settings`, `connect(path: Path) -> sqlite3.Connection`, `init_db(conn: sqlite3.Connection) -> None`, `configure_logging(component: str) -> None`.
 - Produces tables `users`, `machines`, `jobs`, `alerts`, `audit` from `labcloud/schema.sql`, matching the spec's Data model section, plus `machines.pubkey`, `machines.ssh_user`, `machines.autostart`, `machines.deleted_at`. `machines.ssh_port` is nullable, so freeing it sets `NULL`.
 
@@ -143,7 +143,7 @@ Expected: FAIL, import error.
 
 - [ ] **Step 3: Implement validation and key parsing**
 
-Use stdlib `base64` and `hashlib` for the fingerprint, and plain regex for names (`[a-z][a-z0-9-]{2,31}`, reserved names `admin`, `root`, `labcloud` rejected for usernames only). Strict key parsing: split into type, base64 body, optional comment; accept `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`; decode with `base64.b64decode(validate=True)`; reject control characters and newlines. Ports: split on commas, strip, dedupe preserving order, each 1-65535, max 8. Sizes are the exact Global Constraints values.
+Use stdlib `base64` and `hashlib` for the fingerprint, and plain regex for names (`[a-z][a-z0-9-]{2,31}`, reserved names `root`, `labcloud` rejected for usernames only; `admin` is a valid account name). Strict key parsing: split into type, base64 body, optional comment; accept `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`; decode with `base64.b64decode(validate=True)`; reject control characters and newlines. Ports: split on commas, strip, dedupe preserving order, each 1-65535, max 8. Sizes are the exact Global Constraints values.
 
 - [ ] **Step 4: Run tests, then commit**
 
@@ -211,7 +211,7 @@ git commit -m "feat: add password hashing, signed sessions, CSRF and login limit
 **Interfaces:**
 - Produces exceptions `QuotaExceeded`, `DuplicateMachineName`, `NoFreePort`, `NotFound`, `Forbidden`.
 - Produces: `create_user(conn, username, password_hash, role="user", now=None) -> int`, `get_user_by_username(conn, username) -> sqlite3.Row | None`, `get_user(conn, user_id) -> sqlite3.Row | None`, `list_users(conn) -> list[sqlite3.Row]`.
-- Produces: `create_machine(conn, *, owner_id: int, name: str, size: MachineSize, pubkey: str, fingerprint: str, ports: list[int], ssh_user: str, now: int, bypass_user_limit: bool = False) -> tuple[int, int]` returning `(machine_id, job_id)`.
+- Produces: `Limits(per_user_limit: int, ram_budget_mb: int, port_start: int, port_end: int)`; `create_machine(conn, *, owner_id: int, name: str, size: MachineSize, pubkey: str, fingerprint: str, ports: list[int], ssh_user: str, now: int, bypass_user_limit: bool = False, limits: Limits | None = None) -> tuple[int, int]` returning `(machine_id, job_id)`.
 - Produces: `get_machine(conn, machine_id) -> sqlite3.Row | None`, `list_machines(conn, owner_id: int | None, include_deleted: bool = False)`, `set_machine(conn, machine_id, state, now, **fields) -> None`, `free_port(conn, machine_id) -> None`, `request_delete(conn, machine_id, user_id, is_admin, now) -> int`, `claim_next_job(conn, now, lease_s=300) -> sqlite3.Row | None`, `finish_job(conn, job_id, state, now, error=None) -> None`, `reclaim_stale_jobs(conn, now, lease_s=300) -> list[sqlite3.Row]`.
 - Produces: `machine_count_for_user(conn, owner_id) -> int`, `reserved_ram_mb(conn) -> int`, `add_audit(conn, user_id, action, machine_id=None, now=None) -> None`.
 
@@ -365,7 +365,7 @@ Run: `.venv/bin/pytest tests/test_domainxml.py -v` → FAIL
 
 - [ ] **Step 3: Implement XML, driver, lazy libvirt import**
 
-`domain_xml` builds a domain with `<name>`, `<uuid>`, memory MiB, vcpu, `type='kvm'`, disk `driver name='qemu' type='qcow2'` pointing at the overlay, a second read-only `cdrom` disk for the seed ISO, an interface `type='user'` with `<portForward address='0.0.0.0'><port start='<ssh_port>' to='22'/></portForward>`, and a serial console. Ubuntu 24.04 ships libvirt 10, which supports `portForward`; if define fails with an XML error, stop and implement the spec's NAT plus forwarder fallback rather than shipping a broken network. `LibvirtDriver.__init__` imports `libvirt` lazily and connects read-write. `create` defines the XML, calls `setAutostart(1)` and `create()`. `destroy` is idempotent: ignore "domain not found", `destroy()` then `undefineFlags(UNDEFINE_NVRAM | UNDEFINE_MANAGED_SAVE)`. `state` maps libvirt states to the four strings; a missing domain is `missing`, a libvirt error is `unknown`.
+`domain_xml` builds a domain with `<name>labcloud-<uuid></name>` (unique even when two owners choose the same machine name), `<title>` holding the escaped human name, `<uuid>`, memory MiB, vcpu, `type='kvm'`, disk `driver name='qemu' type='qcow2'` pointing at the overlay, a second read-only `cdrom` disk for the seed ISO, an interface `type='user'` with `<portForward address='0.0.0.0'><port start='<ssh_port>' to='22'/></portForward>`, and a serial console. Ubuntu 24.04 ships libvirt 10, which supports `portForward`; if define fails with an XML error, stop and implement the spec's NAT plus forwarder fallback rather than shipping a broken network. `LibvirtDriver.__init__` imports `libvirt` lazily and connects read-write. `create` defines the XML, calls `setAutostart(1)` and `create()`. `destroy` is idempotent: ignore "domain not found", `destroy()` then `undefineFlags(UNDEFINE_NVRAM | UNDEFINE_MANAGED_SAVE)`. `state` maps libvirt states to the four strings; a missing domain is `missing`, a libvirt error is `unknown`.
 
 - [ ] **Step 4: Run test, then commit**
 
@@ -511,7 +511,7 @@ Run: `.venv/bin/pytest tests/test_provisioner_delete.py -v` → FAIL
 
 - [ ] **Step 3: Implement delete and reconcile**
 
-Delete: cancel any `queued` create job for the machine (state `cancelled`), remove files, `driver.destroy`, then `free_port`, `set_machine(state='deleted', deleted_at=now)`, `finish_job(done)`. On a driver error, leave `state='deleting'`, mark the job `queued` with `attempts` retained for retry; after `attempts >= 3`, set machine `failed` and job `failed`. `driver.state` is consulted only for `running` rows; `stopped` → `driver.start`; on success stay `running`; on error `stopped` + `last_error`. `missing` or `unknown` → `failed` + reason.
+Delete: cancel any `queued` create job for the machine (state `cancelled`), remove files, `driver.destroy`, then `free_port`, `set_machine(state='deleted', deleted_at=now)`, `finish_job(done)`. A delete job accepts a machine in `deleting` or `running`, because a create that finishes after a delete request leaves the delete to clean up. On a driver error, leave `state='deleting'`, mark the job `queued` with `attempts` retained and `locked_at = now + 30 * attempts` so the retry respects a backoff; after `attempts >= 3`, set machine `failed` and job `failed`. `driver.state` is consulted only for `running` rows; `stopped` → `driver.start`; on success stay `running`; on error `stopped` + `last_error`. `missing` → `failed` + reason. `unknown` and a driver exception are transient: log and leave the machine `running`, holding no quota change.
 
 - [ ] **Step 4: Run tests, then commit**
 
@@ -605,7 +605,8 @@ def test_first_firing_emits_once_then_dedupes(conn, user_id, machine_id):
 def test_escalation_fires_immediately(conn, machine_id):
     evaluate(conn, machine_id, Probe(True, 90, True, 0, None), now=100)
     events = evaluate(conn, machine_id, Probe(True, 95, True, 0, None), now=101)
-    assert sorted((e.kind, e.severity) for e in events) == [("fire", "critical"), ("resolve", "warning")]
+    # A severity change retires the old row silently; no false recovery message.
+    assert [(e.kind, e.severity) for e in events] == [("fire", "critical")]
 
 def test_recovery_sends_once(conn, machine_id):
     evaluate(conn, machine_id, Probe(True, 95, True, 0, None), now=100)
@@ -925,8 +926,10 @@ git commit -m "feat: add installer, systemd units and README"
 7. Record start time; poll the location until it contains `running` or `failed`, max 150 s. Fail on `failed` or timeout; fail if elapsed > 120 s.
 8. Extract port from the page; run `ssh -i /tmp/labcloud-e2e/key -p PORT -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null USER@127.0.0.1 'test -f /var/lib/labcloud/ready && df / && systemctl is-active ssh'`.
 9. In the guest, assert hardening: `sudo sshd -T | grep -E '^(passwordauthentication no|permitrootlogin prohibit-password)$'`, `sudo ufw status | grep -q 'Status: active'`, `systemctl is-enabled unattended-upgrades`.
-10. Generate 5 failed logins from the host with a wrong key; wait up to 180 s for an `alerts` row `check='auth' AND state='firing'` via `python -c` against the DB. If Telegram is configured, also assert the poller log contains `telegram sent`.
-11. Delete through the web form with CSRF; expect 303; poll until state `deleted`; assert the port is reused by a new create (or at least `ssh_port IS NULL` on the row) and `virsh domstate <uuid>` reports "failed to get domain".
+10. Fill the guest root filesystem to about 88% with `fallocate` (fall back to `dd`, guard free space), wait up to 180 s for a `disk` firing alert, remove the file, then wait for `resolved`. If Telegram is configured, assert a `telegram sent` log line after each transition.
+11. Stop `ssh` in the guest, wait for a `reachable` firing alert, start `ssh`, then wait for `resolved`; assert `telegram sent` after each transition when configured.
+12. Generate 5 failed logins from the host with a wrong key; wait up to 180 s for an `alerts` row `check='auth' AND state='firing'` via `python -c` against the DB. If Telegram is configured, assert `telegram sent`.
+13. Delete through the web form with CSRF; expect 303; poll until state `deleted`; assert `ssh_port IS NULL` on the row and `virsh domstate <uuid>` reports "failed to get domain". The Windows-host SSH check is manual from a Windows terminal.
 
 - [ ] **Step 2: Run it on the laptop**
 

@@ -1,0 +1,43 @@
+import base64
+import binascii
+import hashlib
+import re
+import struct
+
+KEY_TYPES = frozenset({"ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256"})
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _check_blob(key_type: str, blob: bytes) -> None:
+    if len(blob) < 4:
+        raise ValueError("public key body is truncated")
+    (length,) = struct.unpack(">I", blob[:4])
+    end = 4 + length
+    if end > len(blob):
+        raise ValueError("public key body is truncated")
+    if blob[4:end].decode("ascii", "replace") != key_type:
+        raise ValueError("public key type does not match its body")
+    if end == len(blob):
+        raise ValueError("public key body has no key data")
+
+
+def normalize_pubkey(text: str) -> tuple[str, str]:
+    if not text or CONTROL_RE.search(text):
+        raise ValueError("public key must be one line without control characters")
+    parts = text.split()
+    if len(parts) < 2:
+        raise ValueError("public key needs a type and a base64 body")
+    key_type = parts[0]
+    body = parts[1]
+    comment = " ".join(parts[2:])
+    if key_type not in KEY_TYPES:
+        raise ValueError(f"unsupported key type: {key_type}")
+    try:
+        blob = base64.b64decode(body, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("public key body is not valid base64") from None
+    _check_blob(key_type, blob)
+    digest = hashlib.sha256(blob).digest()
+    fingerprint = "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+    line = f"{key_type} {body}" + (f" {comment}" if comment else "")
+    return line, fingerprint

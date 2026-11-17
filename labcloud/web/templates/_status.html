@@ -1,0 +1,24 @@
+<div id="machine-status" class="status-row"
+  {%- if machine["state"] in ("creating", "deleting") %}
+  hx-get="/machines/{{ machine['id'] }}/status"
+  hx-trigger="every 2s"
+  hx-swap="outerHTML"
+  {%- endif %}>
+  <span class="badge badge-{{ machine['state'] }}">{{ machine["state"] }}</span>
+  {% if machine["state"] == "creating" %}
+  <span class="status-note">Creating the machine. This page refreshes every 2 seconds.</span>
+  {% elif machine["state"] == "deleting" %}
+  <span class="status-note">Deleting the machine. This page refreshes every 2 seconds.</span>
+  {% elif machine["state"] == "running" %}
+  <span class="status-note">Running and ready for SSH.</span>
+  {% elif machine["state"] == "failed" %}
+  <span class="status-note">Provisioning failed. The error is shown below.</span>
+  {% elif machine["state"] == "deleted" %}
+  <span class="status-note">The machine is deleted and no longer listed.</span>
+  {% elif machine["state"] == "stopped" %}
+  <span class="status-note">Stopped. Start it from the host to use SSH again.</span>
+  {% endif %}
+  {% if machine["state"] == "failed" and machine["last_error"] %}
+  <p class="status-error">{{ machine["last_error"] }}</p>
+  {% endif %}
+</div>

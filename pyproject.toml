@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "labcloud"
+version = "0.1.0"
+description = "Self-service KVM lab machines on one laptop"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "jinja2",
+    "python-multipart",
+    "itsdangerous",
+    "argon2-cffi",
+    "httpx",
+    "pytest",
+]
+
+[tool.setuptools.packages.find]
+include = ["labcloud*"]
+
+[tool.setuptools.package-data]
+labcloud = ["schema.sql", "web/templates/*", "web/static/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

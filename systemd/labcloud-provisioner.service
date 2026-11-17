@@ -1,0 +1,24 @@
+[Unit]
+Description=LabCloud provisioner
+After=network-online.target libvirtd.service
+Wants=network-online.target libvirtd.service
+
+[Service]
+Type=simple
+User=labcloud
+Group=labcloud
+SupplementaryGroups=libvirt
+UMask=0002
+Environment=LABCLOUD_CONFIG=/etc/labcloud/config.toml
+WorkingDirectory=/opt/labcloud
+ExecStart=/opt/labcloud/.venv/bin/python -m labcloud.provisioner
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=full
+ReadWritePaths=/var/lib/labcloud /var/lib/libvirt/images/labcloud
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
