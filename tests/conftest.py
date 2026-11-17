@@ -1,9 +1,15 @@
 import pytest
+from fastapi.testclient import TestClient
 
 from labcloud.config import Settings
 from labcloud.db import connect, init_db
 from labcloud.repo import create_machine
+from labcloud.security import hash_password
 from labcloud.validate import SIZES
+from labcloud.web.app import create_app
+
+TEST_PASSWORD = "test-pass"
+TEST_PASSWORD_HASH = hash_password(TEST_PASSWORD)
 
 TEST_PUBKEY = (
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJc1gIc1k8m0lF0bT7rN0mC1sQ7pQ8m7k9m0sQ7pQ8m7 test"
@@ -108,8 +114,8 @@ def conn(settings):
 
 def _add_user(conn, username, role):
     return conn.execute(
-        "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, 'x', ?, 0)",
-        (username, role),
+        "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, 0)",
+        (username, TEST_PASSWORD_HASH, role),
     ).lastrowid
 
 
@@ -124,8 +130,27 @@ def admin_id(conn):
 
 
 @pytest.fixture
+def seeded_user(conn):
+    return _add_user(conn, "admin", "admin")
+
+
+@pytest.fixture
 def normal_user(conn):
     return _add_user(conn, "alice", "user")
+
+
+@pytest.fixture
+def client(settings, conn):
+    with TestClient(create_app(settings)) as test_client:
+        yield test_client
+
+
+def login(client, username, password=TEST_PASSWORD):
+    return client.post(
+        "/login",
+        data={"username": username, "password": password},
+        follow_redirects=False,
+    )
 
 
 @pytest.fixture
