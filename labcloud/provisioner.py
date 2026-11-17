@@ -11,7 +11,8 @@ from pathlib import Path
 
 from labcloud import repo
 from labcloud.cloudinit import build_seed_iso, render_meta_data, render_user_data
-from labcloud.config import Settings
+from labcloud.config import Settings, load_settings
+from labcloud.db import connect
 from labcloud.driver import MachineSpec, ProvisionerDriver
 from labcloud.guest import wait_ready as guest_wait_ready
 from labcloud.storage import create_overlay, remove_files
@@ -258,3 +259,19 @@ class Provisioner:
             log.exception("port cleanup failed for machine %s", row["id"])
         repo.set_machine(self.conn, row["id"], "failed", self._now(), last_error=error)
         repo.finish_job(self.conn, job["id"], "failed", self._now(), error=error)
+
+
+def main() -> None:
+    from labcloud.libvirt_driver import LibvirtDriver
+    from labcloud.log import configure_logging
+
+    configure_logging("provisioner")
+    settings = load_settings()
+    conn = connect(settings.db_path)
+    provisioner = Provisioner(conn, LibvirtDriver(), settings)
+    provisioner.reconcile()
+    provisioner.run_forever()
+
+
+if __name__ == "__main__":
+    main()

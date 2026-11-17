@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# Install LabCloud on Ubuntu 24.04 inside WSL2. Run as root; safe to rerun.
+set -euo pipefail
+
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+INSTALL_DIR=/opt/labcloud
+DATA_DIR=/var/lib/labcloud
+CONF_DIR=/etc/labcloud
+CONFIG="$CONF_DIR/config.toml"
+IMAGES_DIR=/var/lib/libvirt/images/labcloud
+IMAGE_NAME=noble-server-cloudimg-amd64.img
+IMAGE_URL=https://cloud-images.ubuntu.com/noble/current
+ADMIN_USER=labcloud
+WEB_USER=labcloud-web
+RUNUSER=/usr/sbin/runuser
+
+fail() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+step() {
+    echo "==> $*"
+}
+
+[ "$(id -u)" -eq 0 ] || fail "run as root: sudo LABCLOUD_ADMIN_PASSWORD='...' bash scripts/install.sh"
+[ -d /run/systemd/system ] || fail "systemd is not running; set systemd=true under [boot] in .wslconfig, run wsl --shutdown, reopen WSL"
+
+read -r MEM_KB _ < <(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+MEM_MB=$((MEM_KB / 1024))
+if [ "$MEM_KB" -lt $((8 * 1024 * 1024)) ]; then
+    cat >&2 <<EOF
+error: this WSL instance has ${MEM_MB} MB of RAM; LabCloud needs at least 8 GB.
+
+Edit C:\\Users\\ASUS\\.wslconfig so it contains:
+
+[wsl2]
+memory=10GB
+
+Then run wsl --shutdown from Windows, reopen WSL, and rerun this script.
+EOF
+    exit 1
+fi
+
+step "installing packages"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients \
+    genisoimage python3-venv python3-libvirt passt curl openssh-client
+
+for tool in openssl ssh-keygen sha256sum; do
+    command -v "$tool" >/dev/null 2>&1 || fail "required tool missing: $tool"
+done
+[ -x "$RUNUSER" ] || fail "required tool missing: $RUNUSER"
+
+step "creating users and directories"
+if ! getent group "$ADMIN_USER" >/dev/null 2>&1; then
+    groupadd --system "$ADMIN_USER"
+fi
+if ! getent group "$WEB_USER" >/dev/null 2>&1; then
+    groupadd --system "$WEB_USER"
+fi
+if ! id -u "$ADMIN_USER" >/dev/null 2>&1; then
+    useradd --system --gid "$ADMIN_USER" --no-create-home --home-dir "$DATA_DIR" \
+        --shell /usr/sbin/nologin "$ADMIN_USER"
+fi
+if ! id -u "$WEB_USER" >/dev/null 2>&1; then
+    useradd --system --gid "$WEB_USER" --no-create-home --home-dir "$INSTALL_DIR" \
+        --shell /usr/sbin/nologin "$WEB_USER"
+fi
+usermod -aG libvirt "$ADMIN_USER"
+
+install -d -o "$ADMIN_USER" -g "$ADMIN_USER" -m 2770 "$DATA_DIR"
+install -d -o "$ADMIN_USER" -g "$ADMIN_USER" -m 0750 "$CONF_DIR"
+install -d -o "$ADMIN_USER" -g "$ADMIN_USER" -m 0700 "$CONF_DIR/ssh"
+install -d -o "$ADMIN_USER" -g libvirt -m 2770 "$IMAGES_DIR"
+
+step "downloading the Ubuntu 24.04 base image"
+cd "$IMAGES_DIR"
+curl -fsSL --retry 3 -o SHA256SUMS "$IMAGE_URL/SHA256SUMS"
+if [ ! -f "$IMAGE_NAME" ] || ! sha256sum --ignore-missing -c SHA256SUMS >/dev/null 2>&1; then
+    rm -f "$IMAGE_NAME" "$IMAGE_NAME.part"
+    curl -fL --retry 3 -o "$IMAGE_NAME.part" "$IMAGE_URL/$IMAGE_NAME"
+    mv "$IMAGE_NAME.part" "$IMAGE_NAME"
+fi
+sha256sum --ignore-missing -c SHA256SUMS
+chown root:root "$IMAGE_NAME"
+chmod 0444 "$IMAGE_NAME"
+
+step "writing configuration"
+if [ ! -f "$CONFIG" ]; then
+    SESSION_SECRET="$(openssl rand -hex 32)"
+    umask 077
+    cat >"$CONFIG" <<EOF
+[db]
+path = "$DATA_DIR/labcloud.db"
+
+[images]
+dir = "$IMAGES_DIR"
+base = "$IMAGES_DIR/$IMAGE_NAME"
+
+[ssh]
+management_key = "$CONF_DIR/ssh/management_ed25519"
+port_start = 2201
+port_end = 2299
+
+[web]
+session_secret = "$SESSION_SECRET"
+
+[telegram]
+bot_token = ""
+chat_id = ""
+
+[quota]
+ram_budget_mb = 8192
+per_user = 2
+
+[timing]
+create_timeout_s = 120
+poll_interval_s = 60
+alert_repeat_s = 21600
+EOF
+    umask 022
+    echo "created $CONFIG"
+else
+    echo "kept existing $CONFIG"
+fi
+chown "$ADMIN_USER:$ADMIN_USER" "$CONFIG"
+chmod 600 "$CONFIG"
+
+# The web user is in the labcloud group, so this file carries only what the web
+# process needs. The full config stays 0600 and the web process never sees the
+# Telegram token or the management key path.
+step "writing web configuration"
+SESSION_SECRET="$(awk -F'"' '/^session_secret[[:space:]]*=/ {print $2; exit}' "$CONFIG")"
+[ -n "$SESSION_SECRET" ] || fail "cannot read web.session_secret from $CONFIG"
+WEB_CONFIG="$CONF_DIR/web.toml"
+cat >"$WEB_CONFIG" <<EOF
+[db]
+path = "$DATA_DIR/labcloud.db"
+
+[web]
+session_secret = "$SESSION_SECRET"
+EOF
+chown "$ADMIN_USER:$ADMIN_USER" "$WEB_CONFIG"
+chmod 640 "$WEB_CONFIG"
+
+step "creating the management SSH key"
+if [ ! -f "$CONF_DIR/ssh/management_ed25519" ]; then
+    ssh-keygen -q -t ed25519 -N "" -C labcloud-management \
+        -f "$CONF_DIR/ssh/management_ed25519"
+fi
+chown "$ADMIN_USER:$ADMIN_USER" \
+    "$CONF_DIR/ssh/management_ed25519" "$CONF_DIR/ssh/management_ed25519.pub"
+chmod 600 "$CONF_DIR/ssh/management_ed25519"
+chmod 644 "$CONF_DIR/ssh/management_ed25519.pub"
+
+step "installing the application into $INSTALL_DIR"
+install -d -o root -g "$ADMIN_USER" -m 2750 "$INSTALL_DIR"
+shopt -s dotglob nullglob
+for entry in "$REPO_DIR"/*; do
+    name="${entry##*/}"
+    case "$name" in
+    .git | .venv | .pytest_cache | *.egg-info) continue ;;
+    esac
+    rm -rf "${INSTALL_DIR:?}/$name"
+    cp -a "$entry" "$INSTALL_DIR/$name"
+done
+shopt -u dotglob nullglob
+if [ ! -x "$INSTALL_DIR/.venv/bin/python" ]; then
+    python3 -m venv --system-site-packages "$INSTALL_DIR/.venv"
+fi
+"$INSTALL_DIR/.venv/bin/pip" install --quiet --disable-pip-version-check -e "$INSTALL_DIR"
+
+chgrp -R "$ADMIN_USER" "$INSTALL_DIR"
+chmod -R g+rX "$INSTALL_DIR"
+
+step "initialising the database"
+(
+    umask 002
+    "$RUNUSER" -u "$ADMIN_USER" -- env LABCLOUD_CONFIG="$CONFIG" \
+        "$INSTALL_DIR/.venv/bin/python" -m labcloud.cli init-db
+    chown -R "$ADMIN_USER:$ADMIN_USER" "$DATA_DIR"
+    chmod -R g+rwX "$DATA_DIR"
+
+    admin_exists() {
+        "$RUNUSER" -u "$ADMIN_USER" -- env LABCLOUD_CONFIG="$CONFIG" \
+            "$INSTALL_DIR/.venv/bin/python" - <<'PY'
+import sys
+
+from labcloud.config import load_settings
+from labcloud.db import connect
+from labcloud.repo import get_user_by_username
+
+conn = connect(load_settings().db_path)
+sys.exit(0 if get_user_by_username(conn, "admin") is not None else 1)
+PY
+    }
+
+    if admin_exists; then
+        echo "admin user already exists; left unchanged"
+    elif [ -n "${LABCLOUD_ADMIN_PASSWORD:-}" ]; then
+        "$RUNUSER" -u "$ADMIN_USER" -- env LABCLOUD_CONFIG="$CONFIG" \
+            LABCLOUD_ADMIN_PASSWORD="$LABCLOUD_ADMIN_PASSWORD" \
+            "$INSTALL_DIR/.venv/bin/python" -m labcloud.cli seed-admin
+    else
+        echo "admin user not created: LABCLOUD_ADMIN_PASSWORD was not set"
+        echo "create it later with:"
+        echo "  sudo LABCLOUD_ADMIN_PASSWORD='...' $RUNUSER -u $ADMIN_USER -- env LABCLOUD_CONFIG=$CONFIG $INSTALL_DIR/.venv/bin/python -m labcloud.cli seed-admin"
+    fi
+)
+
+step "installing systemd units"
+install -m 0644 "$REPO_DIR/systemd/labcloud-web.service" /etc/systemd/system/
+install -m 0644 "$REPO_DIR/systemd/labcloud-provisioner.service" /etc/systemd/system/
+install -m 0644 "$REPO_DIR/systemd/labcloud-poller.service" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable libvirtd labcloud-provisioner labcloud-poller labcloud-web
+systemctl restart libvirtd
+systemctl restart labcloud-provisioner labcloud-poller labcloud-web
+
+sleep 2
+for unit in libvirtd labcloud-provisioner labcloud-poller labcloud-web; do
+    if ! systemctl is-active --quiet "$unit"; then
+        fail "$unit is not active; inspect: journalctl -u $unit -n 50"
+    fi
+done
+
+cat <<EOF
+
+LabCloud is running at http://127.0.0.1:8000
+Admin user: admin (seeded only when LABCLOUD_ADMIN_PASSWORD was set)
+To seed it later:
+  sudo LABCLOUD_ADMIN_PASSWORD='...' $RUNUSER -u $ADMIN_USER -- env LABCLOUD_CONFIG=$CONFIG $INSTALL_DIR/.venv/bin/python -m labcloud.cli seed-admin
+
+Telegram alerts, in $CONFIG under [telegram]:
+  bot_token = "<token from @BotFather>"
+  chat_id = "<numeric chat id>"
+Then restart the poller: systemctl restart labcloud-poller
+
+Logs: journalctl -u labcloud-web -u labcloud-provisioner -u labcloud-poller -f
+EOF

@@ -18,6 +18,7 @@ from labcloud import repo
 from labcloud.config import Settings, load_settings
 from labcloud.db import connect
 from labcloud.keys import normalize_pubkey
+from labcloud.log import configure_logging
 from labcloud.repo import add_audit, get_user, get_user_by_username
 from labcloud.security import (
     SESSION_MAX_AGE_S,
@@ -144,6 +145,7 @@ def _client_ip(request: Request) -> str:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    configure_logging("web")
     settings = settings or load_settings()
     limiter = LoginLimiter()
     app = FastAPI(title="LabCloud")

@@ -9,8 +9,10 @@ from collections.abc import Callable
 
 from labcloud import alerts, repo
 from labcloud.alerts import AlertEvent
-from labcloud.config import Settings
+from labcloud.config import Settings, load_settings
+from labcloud.db import connect
 from labcloud.guest import Probe, probe_machine
+from labcloud.log import configure_logging
 from labcloud.telegram import send_telegram
 
 log = logging.getLogger(__name__)
@@ -85,3 +87,14 @@ class Poller:
             except Exception:  # a DB hiccup must not kill the poller
                 log.exception("poller iteration failed")
             time.sleep(self.settings.poll_interval_s)
+
+
+def main() -> None:
+    configure_logging("poller")
+    settings = load_settings()
+    conn = connect(settings.db_path)
+    Poller(conn, settings).run_forever()
+
+
+if __name__ == "__main__":
+    main()

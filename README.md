@@ -1,0 +1,218 @@
+# LabCloud
+
+Self-service KVM lab machines on one laptop. A web UI lets each user create a
+small Ubuntu VM from a pinned cloud image, reach it over SSH on localhost, and
+delete it again. The host watches each machine and sends Telegram alerts when a
+machine is unreachable, low on disk, has a failed `sshd`, or is hit by failed
+logins.
+
+Everything runs inside one WSL2 Ubuntu 24.04 instance: one web process, one
+provisioner, one poller, `libvirtd`, and QEMU guests. The web app listens on
+`127.0.0.1:8000` only.
+
+## Processes
+
+| Unit | User | Job |
+| --- | --- | --- |
+| `labcloud-web` | `labcloud-web` | FastAPI UI on `127.0.0.1:8000`; no libvirt access, no SSH key |
+| `labcloud-provisioner` | `labcloud` (group `libvirt`) | Turns queued jobs into domains, reconciles after reboot, deletes safely |
+| `labcloud-poller` | `labcloud` | Probes running guests over SSH, evaluates alerts, sends Telegram messages |
+
+Shared state is SQLite at `/var/lib/labcloud/labcloud.db`. The provisioner and
+poller read the management key at `/etc/labcloud/ssh/management_ed25519`; the
+web user cannot. Images live in `/var/lib/libvirt/images/labcloud`.
+
+## Prerequisites
+
+- Windows with WSL2 and an Ubuntu 24.04 distro.
+- Hardware virtualization exposed to WSL (`/dev/kvm` must exist).
+- systemd enabled in WSL: `[boot]` `systemd=true` in `.wslconfig`.
+- At least 8 GB of WSL RAM. The installer refuses below that. 10 GB is
+  recommended because guests come out of the same pool.
+
+Create or edit `C:\Users\<you>\.wslconfig`:
+
+```ini
+[wsl2]
+memory=10GB
+
+[boot]
+systemd=true
+```
+
+Then, in Windows PowerShell:
+
+```powershell
+wsl --shutdown
+```
+
+Reopen Ubuntu 24.04. The new memory limit applies to the next WSL start.
+
+## Install
+
+Run from the repository root inside WSL:
+
+```bash
+sudo LABCLOUD_ADMIN_PASSWORD='choose-a-strong-password' bash scripts/install.sh
+```
+
+The password is used once to seed the `admin` user and is never written to a
+file. Without it the install still completes; seed the admin later with:
+
+```bash
+sudo LABCLOUD_ADMIN_PASSWORD='choose-a-strong-password' \
+  /usr/sbin/runuser -u labcloud -- env LABCLOUD_CONFIG=/etc/labcloud/config.toml \
+  /opt/labcloud/.venv/bin/python -m labcloud.cli seed-admin
+```
+
+The installer is idempotent: it keeps an existing config, management key and
+database, re-verifies the base image, updates `/opt/labcloud` from the current
+checkout, reinstalls the Python package, and restarts the units. It installs
+`qemu-system-x86`, `qemu-utils`, `libvirt-daemon-system`, `libvirt-clients`,
+`genisoimage`, `python3-venv`, `python3-libvirt` and `passt` (the user-mode
+`portForward` backend used by libvirt 10).
+
+After install the services should be active:
+
+```bash
+systemctl status labcloud-web labcloud-provisioner labcloud-poller libvirtd
+journalctl -u labcloud-web -u labcloud-provisioner -u labcloud-poller -f
+```
+
+## Log in and create a machine
+
+Open <http://127.0.0.1:8000> and log in as `admin` with the password you passed
+to the installer. Create demo users with:
+
+```bash
+sudo /usr/sbin/runuser -u labcloud -- env LABCLOUD_CONFIG=/etc/labcloud/config.toml \
+  /opt/labcloud/.venv/bin/python -m labcloud.cli seed-users --count 3
+```
+
+That creates `test1`, `test2`, `test3` with the shared password
+`labcloud-test`.
+
+To create a machine, open **New machine**, enter a name, paste an SSH public key
+(e.g. the contents of `~/.ssh/id_ed25519.pub`), and choose a size. The SSH user
+is your LabCloud username. The first boot takes up to about two minutes while
+cloud-init applies hardening. When the machine shows `running`, connect with the
+command on its page:
+
+```bash
+ssh -i ~/.ssh/id_ed25519 -p 2201 admin@127.0.0.1
+```
+
+The page also shows any extra forwarded ports. Delete a machine from its page;
+the port and disk are released only after the domain and files are gone.
+
+## Telegram alerts
+
+1. In Telegram, message `@BotFather`, run `/newbot`, and copy the token.
+2. Send any message to your new bot.
+3. Read your chat id:
+
+   ```bash
+   curl -s "https://api.telegram.org/bot<TOKEN>/getUpdates" | grep -o '"chat":{"id":[-0-9]*'
+   ```
+
+4. Edit `/etc/labcloud/config.toml`:
+
+   ```toml
+   [telegram]
+   bot_token = "<token>"
+   chat_id = "<chat id>"
+   ```
+
+5. Restart the poller:
+
+   ```bash
+   sudo systemctl restart labcloud-poller
+   ```
+
+Alerts fire on transitions (unreachable, disk above threshold, `sshd` down,
+failed-login burst), repeat at most every 6 hours, and send a recovery message
+when the condition clears. Without Telegram configured, alerts still appear on
+the machine page and are logged, but nothing is sent.
+
+## Configuration
+
+Two files under `/etc/labcloud`:
+
+- `config.toml` (`0600`, owned by `labcloud`) is the full configuration read by
+  the provisioner and the poller.
+- `web.toml` (`0640`, owned by `labcloud`) holds only the database path and the
+  session secret read by the web process. The installer regenerates it from
+  `config.toml` on every run, so the web process never sees the Telegram token
+  or the management key.
+
+Sections and defaults in `config.toml`:
+
+```toml
+[db]
+path = "/var/lib/labcloud/labcloud.db"
+
+[images]
+dir = "/var/lib/libvirt/images/labcloud"
+base = "/var/lib/libvirt/images/labcloud/noble-server-cloudimg-amd64.img"
+
+[ssh]
+management_key = "/etc/labcloud/ssh/management_ed25519"
+port_start = 2201
+port_end = 2299
+
+[web]
+session_secret = "<generated at install>"
+
+[telegram]
+bot_token = ""
+chat_id = ""
+
+[quota]
+ram_budget_mb = 8192
+per_user = 2
+
+[timing]
+create_timeout_s = 120
+poll_interval_s = 60
+alert_repeat_s = 21600
+```
+
+Restart the affected units after editing. Changing `session_secret` logs every
+user out.
+
+## Tests
+
+Unit tests use the repository virtualenv:
+
+```bash
+.venv/bin/pytest -q
+```
+
+They cover the repository SQL and leases, provisioning compensation, delete
+ordering, domain XML, cloud-init, alert state, the web auth and machine flows,
+and the CLI. No test talks to libvirt or boots a guest.
+
+## End-to-end test
+
+With the installer finished, the admin seeded, and the services running:
+
+```bash
+bash scripts/e2e.sh
+```
+
+The script logs in, creates a machine, waits for it to become `running` within
+120 seconds, verifies SSH and guest hardening, triggers a failed-login alert,
+then deletes the machine and checks that the port is released. It prints
+`E2E PASS` only when every check holds; any other outcome prints the failing
+check and exits non-zero.
+
+## Known limits
+
+- One host, one WSL instance. No clustering, no multi-user host isolation.
+- The guest image is fixed to Ubuntu 24.04; there is no image catalog.
+- No snapshots, backups, restore, or migration.
+- The web UI is bound to `127.0.0.1`; there is no TLS and no remote access.
+- Linux guests only, no GPU passthrough, no Windows guests.
+- Two machines per user by default; the global RAM budget also caps creates.
+- Machines are destroyed when deleted; deleting is immediate and permanent.
+- The port range is 2201-2299 and only localhost forwards are created.
