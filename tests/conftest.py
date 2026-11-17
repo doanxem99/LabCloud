@@ -10,6 +10,49 @@ TEST_PUBKEY = (
 )
 
 
+class FakeDriver:
+    """In-memory ProvisionerDriver that records specs instead of touching libvirt."""
+
+    def __init__(self, fail_create: bool = False) -> None:
+        self.fail_create = fail_create
+        self.created = []
+        self.destroyed = []
+
+    def create(self, spec):
+        if self.fail_create:
+            raise RuntimeError("boom")
+        self.created.append(spec)
+
+    def destroy(self, spec):
+        self.destroyed.append(spec)
+
+    def start(self, spec):
+        pass
+
+    def state(self, spec):
+        return "running"
+
+
+@pytest.fixture
+def fake_storage(monkeypatch):
+    calls = {"created": [], "removed": [], "user_data": []}
+
+    def create_overlay(base_image, overlay, disk_gb):
+        calls["created"].append(overlay)
+
+    def build_seed_iso(user_data, meta_data, out_path):
+        calls["created"].append(out_path)
+        calls["user_data"].append(user_data)
+
+    def remove_files(*paths):
+        calls["removed"].extend(paths)
+
+    monkeypatch.setattr("labcloud.provisioner.create_overlay", create_overlay)
+    monkeypatch.setattr("labcloud.provisioner.build_seed_iso", build_seed_iso)
+    monkeypatch.setattr("labcloud.provisioner.remove_files", remove_files)
+    return calls
+
+
 def make_machine(conn, owner_id, name, size=None, bypass=False):
     return create_machine(
         conn,
@@ -28,11 +71,15 @@ def make_machine(conn, owner_id, name, size=None, bypass=False):
 @pytest.fixture
 def settings(tmp_path):
     images = tmp_path / "images"
+    management_key = tmp_path / "management_ed25519"
+    management_key.with_name(management_key.name + ".pub").write_text(
+        TEST_PUBKEY + "\n", encoding="utf-8"
+    )
     return Settings(
         db_path=tmp_path / "labcloud.db",
         images_dir=images,
         base_image=images / "noble-server-cloudimg-amd64.img",
-        management_key=tmp_path / "management_ed25519",
+        management_key=management_key,
         session_secret="test-secret",
     )
 
