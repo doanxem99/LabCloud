@@ -1,0 +1,74 @@
+"""Poller: probe running machines, evaluate alerts and notify."""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+import time
+from collections.abc import Callable
+
+from labcloud import alerts, repo
+from labcloud.alerts import AlertEvent
+from labcloud.config import Settings
+from labcloud.guest import Probe, probe_machine
+from labcloud.telegram import send_telegram
+
+log = logging.getLogger(__name__)
+
+
+def format_event(machine: str, event: AlertEvent) -> str:
+    if event.kind == "resolve":
+        return f"[LabCloud] {machine} {event.check}: recovered"
+    return f"[LabCloud] {machine} {event.check}: {event.detail}"
+
+
+class Poller:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        settings: Settings,
+        probe: Callable[..., Probe] = probe_machine,
+        notifier: Callable[[Settings, str], object] = send_telegram,
+        now: Callable[[], int] | None = None,
+    ) -> None:
+        self.conn = conn
+        self.settings = settings
+        self._probe = probe
+        self._notify = notifier
+        self._now = now or (lambda: int(time.time()))
+
+    def run_once(self) -> int:
+        """Check every running machine. One bad machine never stops the rest."""
+        checked = 0
+        for row in repo.list_machines(self.conn, None):
+            if row["state"] != "running":
+                continue
+            checked += 1
+            try:
+                probe = self._probe(
+                    self.settings.management_key, row["ssh_user"], row["ssh_port"]
+                )
+                events = alerts.evaluate(
+                    self.conn,
+                    row["id"],
+                    probe,
+                    self._now(),
+                    self.settings.alert_repeat_s,
+                )
+            except Exception:
+                log.exception("alert check failed for machine %s", row["id"])
+                continue
+            for event in events:
+                try:
+                    self._notify(self.settings, format_event(row["name"], event))
+                except Exception:
+                    log.exception("notifier failed for machine %s", row["id"])
+        return checked
+
+    def run_forever(self) -> None:
+        while True:
+            try:
+                self.run_once()
+            except Exception:  # a DB hiccup must not kill the poller
+                log.exception("poller iteration failed")
+            time.sleep(self.settings.poll_interval_s)
