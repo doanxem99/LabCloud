@@ -73,6 +73,41 @@ print("NULL" if row is None or row[0] is None else row[0])
 PY
 }
 
+telegram=$("$PYTHON" -c '
+from labcloud.config import load_settings
+s = load_settings()
+print("yes" if s.telegram_bot_token and s.telegram_chat_id else "no")
+')
+
+wait_for_alert() {
+    local check=$1 state=$2 deadline
+    deadline=$(( $(date +%s) + ALERT_POLL_MAX_S ))
+    while :; do
+        count=$(db 'SELECT COUNT(*) FROM alerts WHERE machine_id = ? AND "check" = ? AND state = ?' \
+            "$MACHINE_ID" "$check" "$state")
+        [ "$count" -gt 0 ] && return 0
+        [ "$(date +%s)" -lt "$deadline" ] \
+            || fail "no $state $check alert after ${ALERT_POLL_MAX_S}s"
+        sleep "$POLL_EVERY_S"
+    done
+}
+
+wait_for_telegram() {
+    local since=$1 label=$2 deadline
+    [ "$telegram" = yes ] || return 0
+    deadline=$(( $(date +%s) + 45 ))
+    while :; do
+        if journalctl -u labcloud-poller --no-pager -q --since "@$since" \
+            | grep -q 'telegram sent'; then
+            note "Telegram alert sent: $label"
+            return 0
+        fi
+        [ "$(date +%s)" -lt "$deadline" ] \
+            || fail "poller journal has no 'telegram sent' line for $label"
+        sleep 2
+    done
+}
+
 umask 077
 mkdir -p "$TMP_DIR"
 [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N "" -C labcloud-e2e -f "$KEY"
@@ -164,6 +199,36 @@ guest "sudo -n ufw status | grep -q 'Status: active'" || fail "ufw is not active
     || fail "unattended-upgrades is not enabled in the guest"
 note "guest hardening (sshd, ufw, unattended-upgrades)"
 
+DISK_FILE=/var/tmp/labcloud-e2e-fill
+DISK_DF=$(guest 'df -Pm /') || fail "df failed in the guest"
+read -r TOTAL_MB USED_MB AVAIL_MB <<< "$(awk 'NR==2 {print $2, $3, $4}' <<< "$DISK_DF")"
+TARGET_MB=$(( TOTAL_MB * 88 / 100 - USED_MB ))
+if [ "$TARGET_MB" -ge "$AVAIL_MB" ]; then
+    TARGET_MB=$(( AVAIL_MB - 128 ))
+fi
+[ "$TARGET_MB" -gt 0 ] || fail "guest root filesystem has no room for a disk alert"
+DISK_START=$(date +%s)
+guest "sudo -n fallocate -l ${TARGET_MB}M $DISK_FILE" \
+    || guest "sudo -n dd if=/dev/zero of=$DISK_FILE bs=1M count=$TARGET_MB status=none" \
+    || fail "cannot fill the guest root filesystem"
+wait_for_alert disk firing
+wait_for_telegram "$DISK_START" "disk firing"
+guest "sudo -n rm -f $DISK_FILE"
+DISK_CLEAR=$(date +%s)
+wait_for_alert disk resolved
+wait_for_telegram "$DISK_CLEAR" "disk resolved"
+note "disk alert fired and resolved"
+
+SSH_START=$(date +%s)
+guest 'sudo -n systemctl stop ssh' || true
+wait_for_alert reachable firing
+wait_for_telegram "$SSH_START" "reachable firing"
+guest 'sudo -n systemctl start ssh'
+SSH_CLEAR=$(date +%s)
+wait_for_alert reachable resolved
+wait_for_telegram "$SSH_CLEAR" "reachable resolved"
+note "dead-service alert fired and resolved"
+
 FAIL_START=$(date +%s)
 for _ in 1 2 3 4 5; do
     timeout 20 ssh -i "$WRONG_KEY" -p "$PORT" "${SSH_OPTS[@]}" \
@@ -180,24 +245,7 @@ while :; do
     sleep "$POLL_EVERY_S"
 done
 note "auth alert firing"
-
-telegram=$("$PYTHON" -c '
-from labcloud.config import load_settings
-s = load_settings()
-print("yes" if s.telegram_bot_token and s.telegram_chat_id else "no")
-')
-if [ "$telegram" = yes ]; then
-    deadline=$(( $(date +%s) + 30 ))
-    while :; do
-        if journalctl -u labcloud-poller --no-pager -q --since "@$((FAIL_START - 2))" \
-            | grep -q 'telegram sent'; then
-            break
-        fi
-        [ "$(date +%s)" -lt "$deadline" ] || fail "poller journal has no 'telegram sent' line"
-        sleep 2
-    done
-    note "Telegram alert sent"
-fi
+wait_for_telegram "$FAIL_START" "auth firing"
 
 CSRF=$(grep -oP 'name="csrf" value="\K[^"]+' "$TMP_DIR/detail.html" | head -n1 || true)
 [ -n "$CSRF" ] || fail "no CSRF token on the machine detail page"
