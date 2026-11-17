@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="crumbs"><a href="/machines">Machines</a></p>
+    <h1>{{ machine["name"] }}</h1>
+  </div>
+  <a class="button button-secondary" href="/machines">Back to machines</a>
+</div>
+
+{% include "_status.html" %}
+
+<dl class="meta">
+  <div>
+    <dt>Size</dt>
+    <dd>{{ size }}</dd>
+  </div>
+  <div>
+    <dt>Created</dt>
+    <dd>{{ created }}</dd>
+  </div>
+  {% if is_admin %}
+  <div>
+    <dt>Owner</dt>
+    <dd>{{ owner }}</dd>
+  </div>
+  {% endif %}
+  <div>
+    <dt>Key fingerprint</dt>
+    <dd><code>{{ machine["pubkey_fingerprint"] or "not recorded" }}</code></dd>
+  </div>
+  <div>
+    <dt>Open TCP ports</dt>
+    <dd>22 (SSH){% for port in extra_ports %}, {{ port }}{% endfor %}</dd>
+  </div>
+</dl>
+
+<section class="section">
+  <h2>Connect</h2>
+  {% if ssh_command %}
+  <pre class="command"><code>{{ ssh_command }}</code></pre>
+  <p class="hint">Run this from the computer that holds the private key for the
+    fingerprint above.</p>
+  {% else %}
+  <p class="hint">The SSH port is not assigned yet. It appears when provisioning
+    starts.</p>
+  {% endif %}
+</section>
+
+{% if machine["last_error"] %}
+<section class="section">
+  <h2>Last error</h2>
+  <p class="callout callout-danger">{{ machine["last_error"] }}</p>
+</section>
+{% endif %}
+
+<section class="section">
+  <h2>Alerts</h2>
+  {% if alerts %}
+  <ul class="alert-list">
+    {% for alert in alerts %}
+    <li>
+      <span class="badge severity-{{ alert.severity }}">{{ alert.severity }}</span>
+      <span class="alert-check">{{ alert["check"] }}</span>
+      <span>{{ alert.detail }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="hint">No firing alerts for this machine.</p>
+  {% endif %}
+</section>
+
+{% if machine["state"] != "deleting" %}
+<section class="section section-danger">
+  <h2>Delete</h2>
+  <p>Deleting stops the machine and removes its disk. Its audit history stays.</p>
+  <form method="post" action="/machines/{{ machine['id'] }}/delete">
+    <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
+    <button class="button-danger" type="submit">Delete machine</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

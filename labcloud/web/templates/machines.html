@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Machines</h1>
+    <p class="lede">Ubuntu lab machines on this host, ready for SSH.</p>
+  </div>
+  <a class="button" href="/machines/new">New machine</a>
+</div>
+
+{% if machines %}
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Name</th>
+        <th scope="col">State</th>
+        <th scope="col">Size</th>
+        <th scope="col" class="num">SSH port</th>
+        {% if is_admin %}<th scope="col">Owner</th>{% endif %}
+        <th scope="col">Created</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for machine in machines %}
+      <tr>
+        <td><a href="/machines/{{ machine.id }}">{{ machine.name }}</a></td>
+        <td><span class="badge badge-{{ machine.state }}">{{ machine.state }}</span></td>
+        <td>{{ machine.size }}</td>
+        <td class="num">{{ machine.ssh_port if machine.ssh_port is not none else "none" }}</td>
+        {% if is_admin %}<td>{{ machine.owner }}</td>{% endif %}
+        <td class="nowrap">{{ machine.created }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="empty-state">
+  <h2>Create your first machine</h2>
+  <p>A machine is a small Ubuntu VM with your SSH key installed. Choose a size,
+    paste your public key, and LabCloud provisions it for you.</p>
+  <a class="button" href="/machines/new">Create your first machine</a>
+</div>
+{% endif %}
+{% endblock %}

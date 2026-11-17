@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import html
+import json
 import secrets
 import sqlite3
 import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from labcloud import repo
 from labcloud.config import Settings, load_settings
 from labcloud.db import connect
+from labcloud.keys import normalize_pubkey
 from labcloud.repo import add_audit, get_user, get_user_by_username
 from labcloud.security import (
     SESSION_MAX_AGE_S,
@@ -23,6 +27,13 @@ from labcloud.security import (
     hash_password,
     new_csrf_token,
     verify_password,
+)
+from labcloud.validate import (
+    parse_ports,
+    resolve_size,
+    size_options,
+    validate_dev,
+    validate_machine_name,
 )
 
 COOKIE_NAME = "labcloud_session"
@@ -35,6 +46,79 @@ templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 # Unknown usernames still pay one Argon2 verification, so response timing does not
 # reveal whether the account exists.
 DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
+
+
+def _ram_gb(ram_mb: int) -> str:
+    return f"{ram_mb / 1024:g}"
+
+
+def _size_label(machine: sqlite3.Row) -> str:
+    return (
+        f"{machine['vcpu']} vCPU / {_ram_gb(machine['ram_mb'])} GB"
+        f" / {machine['disk_gb']} GB"
+    )
+
+
+def _created_label(created_at: int) -> str:
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(created_at))
+
+
+def _extra_ports(machine: sqlite3.Row) -> list[int]:
+    return json.loads(machine["extra_ports"] or "[]")
+
+
+def _form_values(**fields: str) -> dict[str, str]:
+    defaults = {
+        "name": "",
+        "size": "small",
+        "dev_mode": "",
+        "vcpu": "1",
+        "ram_mb": "1024",
+        "disk_gb": "10",
+        "ports": "",
+        "pubkey": "",
+    }
+    defaults.update(fields)
+    return defaults
+
+
+def _whole_number(raw: str, label: str) -> int:
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be a whole number") from None
+
+
+def _visible_machine(
+    conn: sqlite3.Connection, machine_id: int, user: sqlite3.Row
+) -> sqlite3.Row:
+    machine = repo.get_machine(conn, machine_id)
+    if machine is None or machine["state"] == "deleted":
+        raise HTTPException(status_code=404, detail="machine not found")
+    if user["role"] != "admin" and machine["owner_id"] != user["id"]:
+        raise HTTPException(status_code=404, detail="machine not found")
+    return machine
+
+
+def _new_form_response(
+    request: Request,
+    user: sqlite3.Row,
+    error: str | None = None,
+    values: dict[str, str] | None = None,
+    status_code: int = 200,
+):
+    return templates.TemplateResponse(
+        request,
+        "machine_new.html",
+        {
+            "user": user,
+            "page_title": "New machine",
+            "sizes": size_options(),
+            "values": values or _form_values(),
+            "error": error,
+        },
+        status_code=status_code,
+    )
 
 
 def login_required(request: Request) -> sqlite3.Row:
@@ -155,17 +239,237 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     @app.get("/machines")
-    def machines(request: Request, user: sqlite3.Row = Depends(login_required)):
-        # shortcut: placeholder page until Task 13 adds the machine list
+    def machines(
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        is_admin = user["role"] == "admin"
+        rows = repo.list_machines(conn, None if is_admin else user["id"])
+        owners = (
+            {row["id"]: row["username"] for row in repo.list_users(conn)}
+            if is_admin
+            else {}
+        )
+        items = [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "state": row["state"],
+                "size": _size_label(row),
+                "ssh_port": row["ssh_port"],
+                "created": _created_label(row["created_at"]),
+                "owner": owners.get(row["owner_id"], ""),
+            }
+            for row in rows
+        ]
         return templates.TemplateResponse(
-            request, "base.html", {"user": user, "page_title": "Machines"}
+            request,
+            "machines.html",
+            {
+                "user": user,
+                "page_title": "Machines",
+                "machines": items,
+                "is_admin": is_admin,
+            },
+        )
+
+    @app.get("/machines/new")
+    def machine_new(request: Request, user: sqlite3.Row = Depends(login_required)):
+        return _new_form_response(request, user)
+
+    @app.post("/machines")
+    def machine_create(
+        request: Request,
+        name: str = Form(""),
+        size: str = Form("small"),
+        dev_mode: str | None = Form(None),
+        vcpu: str = Form(""),
+        ram_mb: str = Form(""),
+        disk_gb: str = Form(""),
+        ports: str = Form(""),
+        pubkey: str = Form(""),
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        values = _form_values(
+            name=name,
+            size=size,
+            dev_mode=dev_mode or "",
+            vcpu=vcpu,
+            ram_mb=ram_mb,
+            disk_gb=disk_gb,
+            ports=ports,
+            pubkey=pubkey,
+        )
+        try:
+            clean_name = validate_machine_name(name)
+            port_list = parse_ports(ports)
+            if dev_mode:
+                machine_size = validate_dev(
+                    _whole_number(vcpu, "vCPU count"),
+                    _whole_number(ram_mb, "RAM (MB)"),
+                    _whole_number(disk_gb, "disk (GB)"),
+                    port_list,
+                )
+            else:
+                machine_size = resolve_size(size or "small")
+            key_line, fingerprint = normalize_pubkey(pubkey.strip())
+            machine_id, _job_id = repo.create_machine(
+                conn,
+                owner_id=user["id"],
+                name=clean_name,
+                size=machine_size,
+                pubkey=key_line,
+                fingerprint=fingerprint,
+                ports=port_list,
+                ssh_user=user["username"],
+                now=int(time.time()),
+                bypass_user_limit=user["role"] == "admin",
+            )
+        except ValueError as exc:
+            return _new_form_response(
+                request,
+                user,
+                f"{exc}. Adjust the value and try again.",
+                values,
+                400,
+            )
+        except repo.QuotaExceeded:
+            return _new_form_response(
+                request,
+                user,
+                "Quota reached: this machine would exceed the per-user machine limit"
+                " or the host RAM budget. Delete a machine, then try again.",
+                values,
+                400,
+            )
+        except repo.DuplicateMachineName:
+            return _new_form_response(
+                request,
+                user,
+                f"You already have a machine named {name.strip()!r}."
+                " Choose another name.",
+                values,
+                400,
+            )
+        except repo.NoFreePort:
+            return _new_form_response(
+                request,
+                user,
+                "No SSH port is free. Delete a machine to release a port, then try again.",
+                values,
+                400,
+            )
+
+        add_audit(conn, user["id"], "create", machine_id)
+        return RedirectResponse(f"/machines/{machine_id}", status_code=303)
+
+    @app.get("/machines/{machine_id}")
+    def machine_detail(
+        machine_id: int,
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        machine = _visible_machine(conn, machine_id, user)
+        owner = repo.get_user(conn, machine["owner_id"])
+        alerts = conn.execute(
+            'SELECT "check", severity, detail, first_seen FROM alerts'
+            " WHERE machine_id = ? AND state = 'firing' ORDER BY id",
+            (machine_id,),
+        ).fetchall()
+        ssh_command = (
+            f"ssh -i <your-key> {machine['ssh_user']}@localhost"
+            f" -p {machine['ssh_port']}"
+            if machine["ssh_port"] is not None
+            else ""
+        )
+        return templates.TemplateResponse(
+            request,
+            "machine_detail.html",
+            {
+                "user": user,
+                "page_title": machine["name"],
+                "machine": machine,
+                "size": _size_label(machine),
+                "created": _created_label(machine["created_at"]),
+                "extra_ports": _extra_ports(machine),
+                "ssh_command": ssh_command,
+                "alerts": alerts,
+                "is_admin": user["role"] == "admin",
+                "owner": owner["username"] if owner is not None else "unknown",
+            },
+        )
+
+    @app.get("/machines/{machine_id}/status")
+    def machine_status(
+        machine_id: int,
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        machine = _visible_machine(conn, machine_id, user)
+        return templates.TemplateResponse(
+            request, "_status.html", {"user": user, "machine": machine}
+        )
+
+    @app.post("/machines/{machine_id}/delete")
+    def machine_delete(
+        machine_id: int,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        try:
+            repo.request_delete(
+                conn,
+                machine_id,
+                user["id"],
+                user["role"] == "admin",
+                int(time.time()),
+            )
+        except (repo.NotFound, repo.Forbidden):
+            raise HTTPException(status_code=404, detail="machine not found") from None
+        add_audit(conn, user["id"], "delete", machine_id)
+        return RedirectResponse("/machines", status_code=303)
+
+    @app.post("/keys/preview")
+    def key_preview(
+        pubkey: str = Form(""),
+        _user: sqlite3.Row = Depends(login_required),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        try:
+            _line, fingerprint = normalize_pubkey(pubkey.strip())
+        except ValueError as exc:
+            return HTMLResponse(
+                f'<span class="field-error">{html.escape(str(exc))}</span>'
+            )
+        return HTMLResponse(
+            '<span class="key-fingerprint">Fingerprint'
+            f" <code>{html.escape(fingerprint)}</code></span>"
         )
 
     @app.get("/admin/users")
-    def admin_users(request: Request, user: sqlite3.Row = Depends(admin_required)):
-        # shortcut: placeholder page until Task 13 adds user management
+    def admin_users(
+        request: Request,
+        user: sqlite3.Row = Depends(admin_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        rows = [
+            {
+                "username": row["username"],
+                "role": row["role"],
+                "machines": repo.machine_count_for_user(conn, row["id"]),
+            }
+            for row in repo.list_users(conn)
+        ]
         return templates.TemplateResponse(
-            request, "base.html", {"user": user, "page_title": "Users"}
+            request,
+            "admin_users.html",
+            {"user": user, "page_title": "Users", "users": rows},
         )
 
     return app

@@ -29,6 +29,10 @@ def _check_range(label: str, value: int, low: int, high: int) -> None:
         raise ValueError(f"{label} must be between {low} and {high}")
 
 
+def size_options() -> dict[str, MachineSize]:
+    return dict(SIZES)
+
+
 def resolve_size(name: str) -> MachineSize:
     try:
         return SIZES[name]

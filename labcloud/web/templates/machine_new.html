@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="crumbs"><a href="/machines">Machines</a></p>
+    <h1>New machine</h1>
+    <p class="lede">Pick a size, then paste the public key that should have SSH access.</p>
+  </div>
+</div>
+
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+
+<form method="post" action="/machines" class="form">
+  <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
+
+  <div class="field">
+    <label for="name">Machine name</label>
+    <input id="name" name="name" value="{{ values.name }}" required maxlength="32"
+           pattern="[a-z][a-z0-9-]{1,30}[a-z0-9]" autocomplete="off"
+           aria-describedby="name-hint">
+    <p class="hint" id="name-hint">Lowercase letters, digits and hyphens. 3 to 32
+      characters, starting with a letter.</p>
+  </div>
+
+  <fieldset class="field">
+    <legend>Size</legend>
+    <div class="size-options">
+      {% for key, spec in sizes.items() %}
+      <label class="size-option">
+        <input type="radio" name="size" value="{{ key }}"
+               {% if values.size == key %}checked{% endif %}>
+        <span class="size-name">{{ key|capitalize }}</span>
+        <span class="size-spec">{{ spec.vcpu }} vCPU / {{ spec.ram_mb // 1024 }} GB RAM / {{ spec.disk_gb }} GB disk</span>
+      </label>
+      {% endfor %}
+    </div>
+  </fieldset>
+
+  <div class="field">
+    <label class="check">
+      <input type="checkbox" id="dev-mode" name="dev_mode" value="1"
+             {% if values.dev_mode %}checked{% endif %}>
+      <span>Developer mode</span>
+    </label>
+    <p class="hint">Set vCPU, RAM, disk and extra ports yourself instead of using a size.</p>
+  </div>
+
+  <fieldset class="field dev-fields" id="dev-fields"{% if not values.dev_mode %} hidden{% endif %}>
+    <legend>Developer limits</legend>
+    <div class="field-row">
+      <div class="field">
+        <label for="vcpu">vCPU</label>
+        <input id="vcpu" name="vcpu" type="number" min="1" max="4" step="1"
+               value="{{ values.vcpu }}">
+      </div>
+      <div class="field">
+        <label for="ram_mb">RAM (MB)</label>
+        <input id="ram_mb" name="ram_mb" type="number" min="512" max="6144" step="1"
+               value="{{ values.ram_mb }}">
+      </div>
+      <div class="field">
+        <label for="disk_gb">Disk (GB)</label>
+        <input id="disk_gb" name="disk_gb" type="number" min="8" max="40" step="1"
+               value="{{ values.disk_gb }}">
+      </div>
+    </div>
+    <p class="hint">vCPU 1 to 4, RAM 512 to 6144 MB, disk 8 to 40 GB.</p>
+  </fieldset>
+
+  <div class="field">
+    <label for="pubkey">Public key</label>
+    <textarea id="pubkey" name="pubkey" rows="3" required autocomplete="off"
+              spellcheck="false"
+              hx-post="/keys/preview"
+              hx-trigger="change delay:400ms"
+              hx-include="[name='csrf'],[name='pubkey']"
+              hx-target="#key-preview"
+              hx-swap="innerHTML"
+              aria-describedby="key-hint">{{ values.pubkey }}</textarea>
+    <p class="hint" id="key-hint">Paste the whole line from your <code>.pub</code>
+      file. The private key stays on your computer.</p>
+    <div class="key-preview" id="key-preview" aria-live="polite">The fingerprint
+      appears here after you paste a key.</div>
+  </div>
+
+  <div class="field">
+    <label for="ports">Extra TCP ports</label>
+    <input id="ports" name="ports" value="{{ values.ports }}" inputmode="numeric"
+           autocomplete="off" placeholder="8080, 443" aria-describedby="ports-hint">
+    <p class="hint" id="ports-hint">Optional, comma separated. Port 22 is always
+      open. At most 8 extra ports.</p>
+  </div>
+
+  <div class="form-actions">
+    <button type="submit">Create machine</button>
+    <a class="button button-secondary" href="/machines">Cancel</a>
+  </div>
+</form>
+
+<script>
+  (function () {
+    var toggle = document.getElementById("dev-mode");
+    var panel = document.getElementById("dev-fields");
+    function sync() {
+      panel.hidden = !toggle.checked;
+    }
+    toggle.addEventListener("change", sync);
+    sync();
+  })();
+</script>
+{% endblock %}

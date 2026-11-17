@@ -5,20 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ page_title or "LabCloud" }}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='app.css') }}">
+  <script src="{{ url_for('static', path='htmx.min.js') }}" defer></script>
 </head>
 <body>
   <header class="topbar">
     <a class="brand" href="/">LabCloud</a>
     {% if user %}
     <nav>
-      <a href="/machines">Machines</a>
-      {% if user["role"] == "admin" %}<a href="/admin/users">Users</a>{% endif %}
+      <a href="/machines"{% if page_title == "Machines" %} aria-current="page"{% endif %}>Machines</a>
+      {% if user["role"] == "admin" %}<a href="/admin/users"{% if page_title == "Users" %} aria-current="page"{% endif %}>Users</a>{% endif %}
     </nav>
     <div class="account">
       <span class="username">{{ user["username"] }}</span>
       <form method="post" action="/logout">
         <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
-        <button type="submit">Log out</button>
+        <button class="button-quiet" type="submit">Log out</button>
       </form>
     </div>
     {% endif %}

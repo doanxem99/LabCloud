@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Users</h1>
+    <p class="lede">Accounts on this LabCloud host and their machine counts.</p>
+  </div>
+</div>
+
+<div class="table-wrap">
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th scope="col">Username</th>
+        <th scope="col">Role</th>
+        <th scope="col" class="num">Machines</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for account in users %}
+      <tr>
+        <td>{{ account.username }}</td>
+        <td>{{ account.role }}</td>
+        <td class="num">{{ account.machines }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}
