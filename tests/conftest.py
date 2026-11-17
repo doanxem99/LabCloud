@@ -13,10 +13,20 @@ TEST_PUBKEY = (
 class FakeDriver:
     """In-memory ProvisionerDriver that records specs instead of touching libvirt."""
 
-    def __init__(self, fail_create: bool = False) -> None:
+    def __init__(
+        self,
+        fail_create: bool = False,
+        fail_destroy: bool = False,
+        fail_start: bool = False,
+        state: str = "running",
+    ) -> None:
         self.fail_create = fail_create
+        self.fail_destroy = fail_destroy
+        self.fail_start = fail_start
+        self.domain_state = state
         self.created = []
         self.destroyed = []
+        self.started = 0
 
     def create(self, spec):
         self.created.append(spec)
@@ -25,12 +35,16 @@ class FakeDriver:
 
     def destroy(self, spec):
         self.destroyed.append(spec)
+        if self.fail_destroy:
+            raise RuntimeError("destroy boom")
 
     def start(self, spec):
-        pass
+        self.started += 1
+        if self.fail_start:
+            raise RuntimeError("start boom")
 
     def state(self, spec):
-        return "running"
+        return self.domain_state
 
 
 @pytest.fixture

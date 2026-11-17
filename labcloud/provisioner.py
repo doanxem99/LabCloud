@@ -19,6 +19,7 @@ from labcloud.storage import create_overlay, remove_files
 log = logging.getLogger(__name__)
 
 JOB_LEASE_S = 300
+DELETE_ATTEMPTS = 3
 
 
 def spec_from_row(row: sqlite3.Row, settings: Settings) -> MachineSpec:
@@ -66,7 +67,7 @@ class Provisioner:
         now = self._now()
         for job in repo.reclaim_stale_jobs(self.conn, now, JOB_LEASE_S):
             if job["kind"] != "create":
-                continue  # delete jobs are handled elsewhere
+                continue  # a stale delete job is retried by the queue, not compensated
             # The stalled claim still counts as one attempt; never retry it.
             self.conn.execute(
                 "UPDATE jobs SET attempts = MAX(attempts, 1) WHERE id = ?", (job["id"],)
@@ -78,6 +79,29 @@ class Provisioner:
             self._safe_compensate(
                 job, row, spec_from_row(row, self.settings), "stale create job"
             )
+        for row in repo.list_machines(self.conn, None):
+            if row["state"] == "running":
+                self._reconcile_running(row, now)
+
+    def _reconcile_running(self, row: sqlite3.Row, now: int) -> None:
+        spec = spec_from_row(row, self.settings)
+        try:
+            state = self.driver.state(spec)
+        except Exception:
+            # A transient driver error must not fail a machine that may still run.
+            log.warning("cannot read domain state for machine %s", row["id"], exc_info=True)
+            return
+        if state == "running":
+            return
+        if state == "stopped":
+            try:
+                self.driver.start(spec)
+            except Exception as error:
+                repo.set_machine(self.conn, row["id"], "stopped", now, last_error=str(error))
+            return
+        repo.set_machine(
+            self.conn, row["id"], "failed", now, last_error=f"domain is {state}"
+        )
 
     def run_forever(self) -> None:
         while True:
@@ -96,19 +120,69 @@ class Provisioner:
             log.exception("cannot fail job %s", job_id)
 
     def _run_job(self, job: sqlite3.Row) -> None:
+        if job["kind"] == "delete":
+            self._delete_job(job, self._now())
+            return
         row = repo.get_machine(self.conn, job["machine_id"])
         if row is None:
             self._fail_orphan_job(job["id"], f"machine {job['machine_id']} is gone")
             return
-        spec = spec_from_row(row, self.settings)
         if job["kind"] != "create":
-            # Delete jobs belong to their own handler; failing one must not touch the machine.
+            # An unknown kind must not touch the machine.
             self._fail_orphan_job(job["id"], f"unsupported job kind: {job['kind']}")
             return
+        if row["state"] in ("deleting", "deleted"):
+            # Deletion won: the queued create is obsolete.
+            repo.finish_job(self.conn, job["id"], "cancelled", self._now())
+            return
+        spec = spec_from_row(row, self.settings)
         try:
             self._create(job, row, spec)
         except Exception as error:  # a job error never escapes run_once
             self._safe_compensate(job, row, spec, str(error))
+
+    def _delete_job(self, job: sqlite3.Row, now: int) -> None:
+        row = repo.get_machine(self.conn, job["machine_id"])
+        if row is None:
+            self._fail_orphan_job(job["id"], f"machine {job['machine_id']} is gone")
+            return
+        if row["state"] != "deleting":
+            # Only request_delete puts a machine in 'deleting'; anything else is bogus.
+            self._fail_orphan_job(
+                job["id"], f"machine {row['id']} is {row['state']}, not deleting"
+            )
+            return
+        self.conn.execute(
+            "UPDATE jobs SET state = 'cancelled', finished_at = ?, locked_at = NULL"
+            " WHERE machine_id = ? AND kind = 'create' AND state = 'queued'",
+            (now, row["id"]),
+        )
+        spec = spec_from_row(row, self.settings)
+        try:
+            # The domain goes first: unlinking a disk under a live domain loses writes.
+            self.driver.destroy(spec)
+            remove_files(spec.overlay_path, spec.seed_path)
+        except Exception as error:
+            self._delete_failed(job, row, error, now)
+            return
+        repo.free_port(self.conn, row["id"])
+        repo.set_machine(self.conn, row["id"], "deleted", now)
+        repo.finish_job(self.conn, job["id"], "done", now)
+
+    def _delete_failed(
+        self, job: sqlite3.Row, row: sqlite3.Row, error: Exception, now: int
+    ) -> None:
+        message = str(error)
+        log.warning("delete job %s failed: %s", job["id"], message)
+        if job["attempts"] >= DELETE_ATTEMPTS:
+            repo.set_machine(self.conn, row["id"], "failed", now, last_error=message)
+            repo.finish_job(self.conn, job["id"], "failed", now, error=message)
+            return
+        # Keep the machine closing and the port held: the domain may still exist.
+        repo.set_machine(self.conn, row["id"], "deleting", now, last_error=message)
+        self.conn.execute(
+            "UPDATE jobs SET state = 'queued', locked_at = NULL WHERE id = ?", (job["id"],)
+        )
 
     def _safe_compensate(
         self, job: sqlite3.Row, row: sqlite3.Row, spec: MachineSpec, error: str
