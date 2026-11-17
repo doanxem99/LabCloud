@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -85,6 +86,27 @@ def test_create_app_loads_settings_from_env(monkeypatch, tmp_path):
     monkeypatch.setenv("LABCLOUD_CONFIG", str(config))
     app = create_app()
     assert app.state.settings.session_secret == "from-env"
+
+
+def test_request_log_has_structured_fields(client, seeded_user, caplog):
+    login(client, "admin")
+    with caplog.at_level(logging.INFO, logger="labcloud.web.app"):
+        client.get("/machines")
+        client.get("/admin/users")
+
+    records = [
+        r
+        for r in caplog.records
+        if r.getMessage() == "request"
+        and r.fields["path"] in ("/machines", "/admin/users")
+    ]
+    assert len(records) == 2
+    first, second = (r.fields for r in records)
+    assert first["method"] == "GET"
+    assert first["path"] == "/machines"
+    assert first["status"] == 200
+    assert first["user_id"] == seeded_user
+    assert first["request_id"] and first["request_id"] != second["request_id"]
 
 
 def test_verify_csrf_rejects_mismatch():

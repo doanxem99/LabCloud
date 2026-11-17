@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import secrets
 import sqlite3
 import time
+import uuid
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
@@ -39,6 +41,8 @@ from labcloud.validate import (
 
 COOKIE_NAME = "labcloud_session"
 LOGIN_URL = "/login"
+
+log = logging.getLogger(__name__)
 TEMPLATES_DIR = Path(__file__).with_name("templates")
 STATIC_DIR = Path(__file__).with_name("static")
 
@@ -156,6 +160,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def load_session(request: Request, call_next):
         request.state.user = None
         request.state.csrf = ""
+        request_id = str(uuid.uuid4())
         token = request.cookies.get(COOKIE_NAME)
         data = decode_session(settings.session_secret, token) if token else None
         if data is not None:
@@ -167,7 +172,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if user is not None:
                 request.state.user = user
                 request.state.csrf = data["csrf"]
-        return await call_next(request)
+        response = await call_next(request)
+        user = request.state.user
+        log.info(
+            "request",
+            extra={
+                "fields": {
+                    "request_id": request_id,
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": response.status_code,
+                    "user_id": user["id"] if user is not None else None,
+                }
+            },
+        )
+        return response
 
     def db_conn():
         connection = connect(settings.db_path)
@@ -329,6 +348,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ssh_user=user["username"],
                 now=int(time.time()),
                 bypass_user_limit=user["role"] == "admin",
+                limits=repo.Limits(
+                    per_user_limit=settings.per_user_limit,
+                    ram_budget_mb=settings.guest_ram_budget_mb,
+                    port_start=settings.ssh_port_start,
+                    port_end=settings.ssh_port_end,
+                ),
             )
         except ValueError as exc:
             return _new_form_response(

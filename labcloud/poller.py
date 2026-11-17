@@ -66,6 +66,18 @@ class Poller:
                 log.exception("alert check failed for machine %s", row["id"])
                 continue
             for event in events:
+                log.info(
+                    f"alert {event.kind}",
+                    extra={
+                        "fields": {
+                            "machine_id": row["id"],
+                            "machine": row["name"],
+                            "check": event.check,
+                            "severity": event.severity,
+                            "kind": event.kind,
+                        }
+                    },
+                )
                 try:
                     # shortcut: failed sends are not retried until alert_repeat_s, revisit when delivery guarantees matter
                     delivered = self._notify(

@@ -76,6 +76,35 @@ def test_resolve_message_format(conn, settings, user_id):
     assert sent[-1] == "[LabCloud] a disk: recovered"
 
 
+def test_alert_transitions_are_logged(conn, settings, user_id, caplog):
+    mid, _ = make_machine(conn, user_id, "a")
+    set_machine(conn, mid, "running", now=1)
+    firing = Poller(
+        conn,
+        settings,
+        probe=lambda *a, **k: Probe(True, 95, True, 0, None),
+        notifier=lambda s, text: True,
+        now=lambda: 100,
+    )
+    healthy = Poller(
+        conn,
+        settings,
+        probe=lambda *a, **k: HEALTHY,
+        notifier=lambda s, text: True,
+        now=lambda: 200,
+    )
+    with caplog.at_level(logging.INFO, logger="labcloud.poller"):
+        firing.run_once()
+        healthy.run_once()
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert "alert fire" in messages and "alert resolve" in messages
+    fire = next(r for r in caplog.records if r.getMessage() == "alert fire")
+    resolve = next(r for r in caplog.records if r.getMessage() == "alert resolve")
+    assert fire.fields["machine_id"] == mid and fire.fields["check"] == "disk"
+    assert resolve.fields["machine_id"] == mid and resolve.fields["kind"] == "resolve"
+
+
 def test_poller_uses_key_and_ssh_fields(conn, settings, user_id):
     mid, _ = make_machine(conn, user_id, "a")
     set_machine(conn, mid, "running", now=1)

@@ -84,11 +84,12 @@
   </div>
 
   <div class="field">
-    <label for="ports">Extra TCP ports</label>
+    <label for="ports">Guest firewall ports</label>
     <input id="ports" name="ports" value="{{ values.ports }}" inputmode="numeric"
            autocomplete="off" placeholder="8080, 443" aria-describedby="ports-hint">
     <p class="hint" id="ports-hint">Optional, comma separated. Port 22 is always
-      open. At most 8 extra ports.</p>
+      open. At most 8 extra ports, opened in the guest firewall only: they are
+      not reachable from the host.</p>
   </div>
 
   <div class="form-actions">

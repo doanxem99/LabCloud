@@ -30,8 +30,13 @@
     <dd><code>{{ machine["pubkey_fingerprint"] or "not recorded" }}</code></dd>
   </div>
   <div>
-    <dt>Open TCP ports</dt>
+    <dt>Guest firewall ports</dt>
     <dd>22 (SSH){% for port in extra_ports %}, {{ port }}{% endfor %}</dd>
+  </div>
+  <div>
+    <dt>Host forwarding</dt>
+    <dd>Only SSH port 22 is forwarded. Other guest ports are not reachable
+      from the host.</dd>
   </div>
 </dl>
 
