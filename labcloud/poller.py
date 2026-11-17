@@ -15,11 +15,16 @@ from labcloud.telegram import send_telegram
 
 log = logging.getLogger(__name__)
 
+DETAIL_LIMIT = 500
+
 
 def format_event(machine: str, event: AlertEvent) -> str:
     if event.kind == "resolve":
         return f"[LabCloud] {machine} {event.check}: recovered"
-    return f"[LabCloud] {machine} {event.check}: {event.detail}"
+    detail = event.detail
+    if len(detail) > DETAIL_LIMIT:
+        detail = detail[:DETAIL_LIMIT] + "..."
+    return f"[LabCloud] {machine} {event.check}: {detail}"
 
 
 class Poller:
@@ -60,9 +65,17 @@ class Poller:
                 continue
             for event in events:
                 try:
-                    self._notify(self.settings, format_event(row["name"], event))
+                    # shortcut: failed sends are not retried until alert_repeat_s, revisit when delivery guarantees matter
+                    delivered = self._notify(
+                        self.settings, format_event(row["name"], event)
+                    )
                 except Exception:
                     log.exception("notifier failed for machine %s", row["id"])
+                    continue
+                if not delivered:
+                    log.warning(
+                        "alert not delivered: machine %s %s", row["name"], event.check
+                    )
         return checked
 
     def run_forever(self) -> None:

@@ -4,12 +4,28 @@ import pytest
 
 from conftest import make_machine
 
+from labcloud.alerts import AlertEvent
 from labcloud.guest import Probe
-from labcloud.poller import Poller
+from labcloud.poller import Poller, format_event
 from labcloud.repo import set_machine
 from labcloud.telegram import send_telegram
 
 HEALTHY = Probe(True, 10, True, 0, None)
+LIMIT = 4096
+
+
+def test_format_event_bounds_long_detail():
+    event = AlertEvent(1, "reachable", "critical", "x" * 5000, "fire")
+    text = format_event("a", event)
+    assert text.startswith("[LabCloud] a reachable: ")
+    assert len(text) <= LIMIT
+    assert text.endswith("...")
+    assert len(text) == len("[LabCloud] a reachable: ") + 503
+
+
+def test_format_event_keeps_short_detail():
+    event = AlertEvent(1, "disk", "warning", "disk 90% used", "fire")
+    assert format_event("a", event) == "[LabCloud] a disk: disk 90% used"
 
 
 class FakeResponse:
@@ -136,6 +152,28 @@ def test_notifier_failure_does_not_crash(conn, settings, user_id):
         ).run_once()
         == 1
     )
+
+
+def test_notifier_false_logs_not_delivered(conn, settings, user_id, caplog):
+    mid, _ = make_machine(conn, user_id, "a")
+    set_machine(conn, mid, "running", now=1)
+    p = Poller(
+        conn,
+        settings,
+        probe=lambda *a, **k: Probe(True, 95, True, 0, None),
+        notifier=lambda s, text: False,
+        now=lambda: 100,
+    )
+    with caplog.at_level(logging.WARNING, logger="labcloud.poller"):
+        assert p.run_once() == 1
+    assert "alert not delivered" in caplog.text
+    assert "a" in caplog.text and "disk" in caplog.text
+    row = conn.execute(
+        'SELECT state, last_sent FROM alerts WHERE machine_id = ? AND "check" = ?',
+        (mid, "disk"),
+    ).fetchone()
+    assert row["state"] == "firing"
+    assert row["last_sent"] == 100
 
 
 def test_run_forever_survives_iteration_errors(conn, settings, monkeypatch):
