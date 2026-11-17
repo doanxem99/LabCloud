@@ -59,7 +59,9 @@ sudo bash -c '
   echo
   export LABCLOUD_ADMIN_PASSWORD
   bash scripts/install.sh
+  status=$?
   unset LABCLOUD_ADMIN_PASSWORD
+  exit $status
 '
 ```
 
@@ -74,7 +76,9 @@ sudo bash -c '
     LABCLOUD_ADMIN_PASSWORD="$LABCLOUD_ADMIN_PASSWORD" \
     /usr/sbin/runuser -u labcloud -- \
     /opt/labcloud/.venv/bin/python -m labcloud.cli seed-admin
+  status=$?
   unset LABCLOUD_ADMIN_PASSWORD
+  exit $status
 '
 ```
 
@@ -115,8 +119,10 @@ command on its page:
 ssh -i ~/.ssh/id_ed25519 -p 2201 admin@127.0.0.1
 ```
 
-The page also shows any extra forwarded ports. Delete a machine from its page;
-the port and disk are released only after the domain and files are gone.
+The page also lists the extra ports opened in the guest firewall. Those ports
+are not forwarded to the host; only the SSH port is reachable. Delete a machine
+from its page; the port and disk are released only after the domain and files
+are gone.
 
 ## Telegram alerts
 
@@ -186,6 +192,7 @@ per_user = 2
 
 [timing]
 create_timeout_s = 120
+job_poll_interval_s = 2
 poll_interval_s = 60
 alert_repeat_s = 21600
 ```
@@ -217,10 +224,22 @@ bash scripts/e2e.sh
 ```
 
 The script logs in, creates a machine, waits for it to become `running` within
-120 seconds, verifies SSH and guest hardening, triggers a failed-login alert,
-then deletes the machine and checks that the port is released. It prints
-`E2E PASS` only when every check holds; any other outcome prints the failing
-check and exits non-zero.
+120 seconds, verifies SSH and guest hardening, then triggers and waits for the
+disk, dead-service and failed-login alerts plus the disk and reachable recovery
+messages. It asserts a `telegram sent` log line for each transition when
+Telegram is configured, deletes the machine, and checks that the port is
+released. It prints `E2E PASS` only when every check holds; any other outcome
+prints the failing check and exits non-zero.
+
+The spec's Windows-host SSH check is manual. Create a machine from the web UI,
+then run this from a Windows terminal:
+
+```powershell
+ssh -i C:\path\to\key -p <port> admin@localhost
+```
+
+Do not run that check from inside WSL; WSL cannot test Windows localhost
+forwarding.
 
 ## Known limits
 
@@ -231,7 +250,8 @@ check and exits non-zero.
 - Linux guests only, no GPU passthrough, no Windows guests.
 - Two machines per user by default; the global RAM budget also caps creates.
 - Machines are destroyed when deleted; deleting is immediate and permanent.
-- The port range is 2201-2299 and only localhost forwards are created.
+- SSH host ports are 2201-2299 and only SSH is forwarded to localhost; extra
+  ports opened in developer mode stay guest-only.
 - The web process is unprivileged, but it shares the `labcloud` group so the WAL
   database stays writable. It can therefore read the database, audit log and all
   users' public keys, plus the installed source tree; it cannot read
