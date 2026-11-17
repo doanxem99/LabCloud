@@ -1,9 +1,10 @@
 from types import SimpleNamespace
 
 import pytest
-from conftest import login
+from conftest import csrf, login
 from fastapi import HTTPException
 
+from labcloud.web import app as web_app
 from labcloud.web.app import create_app, verify_csrf
 
 
@@ -28,8 +29,16 @@ def test_login_sets_cookie_and_logout_clears(client, seeded_user, conn):
     ).fetchone()
     assert audit["action"] == "login"
     assert client.get("/machines").status_code == 200
-    client.post("/logout")
+    r = client.post("/logout", data={"csrf": csrf(client)}, follow_redirects=False)
+    assert r.status_code == 303
     assert client.get("/machines", follow_redirects=False).status_code == 303
+
+
+def test_logout_requires_csrf(client, seeded_user):
+    login(client, "admin")
+    r = client.post("/logout")
+    assert r.status_code == 400
+    assert client.get("/machines").status_code == 200
 
 
 def test_bad_password_and_rate_limit(client, seeded_user):
@@ -38,6 +47,26 @@ def test_bad_password_and_rate_limit(client, seeded_user):
         assert r.status_code == 401
     r = client.post("/login", data={"username": "admin", "password": "test-pass"})
     assert r.status_code == 429
+
+
+def test_unknown_user_matches_bad_password_response(client, seeded_user):
+    bad = client.post("/login", data={"username": "admin", "password": "bad"})
+    unknown = client.post("/login", data={"username": "ghost", "password": "bad"})
+    assert bad.status_code == unknown.status_code == 401
+    assert bad.text == unknown.text
+
+
+def test_unknown_user_still_verifies_password(client, monkeypatch):
+    seen = []
+    real_verify = web_app.verify_password
+
+    def spy(password, password_hash):
+        seen.append(password_hash)
+        return real_verify(password, password_hash)
+
+    monkeypatch.setattr(web_app, "verify_password", spy)
+    client.post("/login", data={"username": "ghost", "password": "bad"})
+    assert seen == [web_app.DUMMY_PASSWORD_HASH]
 
 
 def test_admin_page_forbidden_for_user(client, seeded_user, normal_user):

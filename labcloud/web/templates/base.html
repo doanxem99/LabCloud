@@ -17,6 +17,7 @@
     <div class="account">
       <span class="username">{{ user["username"] }}</span>
       <form method="post" action="/logout">
+        <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
         <button type="submit">Log out</button>
       </form>
     </div>

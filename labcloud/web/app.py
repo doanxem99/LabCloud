@@ -20,6 +20,7 @@ from labcloud.security import (
     LoginLimiter,
     decode_session,
     encode_session,
+    hash_password,
     new_csrf_token,
     verify_password,
 )
@@ -30,6 +31,10 @@ TEMPLATES_DIR = Path(__file__).with_name("templates")
 STATIC_DIR = Path(__file__).with_name("static")
 
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+# Unknown usernames still pay one Argon2 verification, so response timing does not
+# reveal whether the account exists.
+DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
 
 
 def login_required(request: Request) -> sqlite3.Row:
@@ -110,7 +115,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=429, detail="too many login attempts")
 
         user = get_user_by_username(conn, username)
-        if user is None or not verify_password(password, user["password_hash"]):
+        password_hash = user["password_hash"] if user is not None else DUMMY_PASSWORD_HASH
+        password_ok = verify_password(password, password_hash)
+        if user is None or not password_ok:
             limiter.fail(key, now)
             return templates.TemplateResponse(
                 request,
@@ -139,7 +146,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return response
 
     @app.post("/logout")
-    def logout():
+    def logout(
+        _user: sqlite3.Row = Depends(login_required),
+        _csrf: None = Depends(verify_csrf),
+    ):
         response = RedirectResponse(LOGIN_URL, status_code=303)
         response.delete_cookie(COOKIE_NAME)
         return response

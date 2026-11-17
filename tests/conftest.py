@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -151,6 +153,13 @@ def login(client, username, password=TEST_PASSWORD):
         data={"username": username, "password": password},
         follow_redirects=False,
     )
+
+
+def csrf(client):
+    html = client.get("/machines").text
+    match = re.search(r'name="csrf" value="([^"]+)"', html)
+    assert match is not None, "no CSRF token on the page"
+    return match.group(1)
 
 
 @pytest.fixture
