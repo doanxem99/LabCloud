@@ -107,3 +107,55 @@ def test_delete_fails_after_three_attempts(conn, settings, user_id, fake_storage
     assert row["state"] == "failed"
     assert row["ssh_port"] == 2201  # domain is still there: port must stay
     assert job["state"] == "failed" and job["attempts"] == 3
+
+
+def _stale_delete(conn, settings, user_id, attempts):
+    machine_id, create_job = make_machine(conn, user_id, "a")
+    conn.execute("UPDATE jobs SET state='done' WHERE id=?", (create_job,))
+    set_machine(conn, machine_id, "running", now=1)
+    delete_job = request_delete(conn, machine_id, user_id, False, now=2)
+    conn.execute(
+        "UPDATE jobs SET state='running', locked_at=0, attempts=? WHERE id=?",
+        (attempts, delete_job),
+    )
+    return machine_id, delete_job
+
+
+def test_stale_delete_job_is_requeued(conn, settings, user_id, fake_storage):
+    machine_id, delete_job = _stale_delete(conn, settings, user_id, attempts=1)
+    Provisioner(conn, FakeDriver(), settings, now=lambda: 1000).reconcile()
+    job = conn.execute("SELECT * FROM jobs WHERE id=?", (delete_job,)).fetchone()
+    assert job["state"] == "queued" and job["locked_at"] is None
+    assert job["attempts"] == 1  # retained, not reset
+    assert get_machine(conn, machine_id)["state"] == "deleting"
+
+
+def test_stale_delete_job_fails_after_three_attempts(conn, settings, user_id, fake_storage):
+    machine_id, delete_job = _stale_delete(conn, settings, user_id, attempts=3)
+    Provisioner(conn, FakeDriver(), settings, now=lambda: 1000).reconcile()
+    row = get_machine(conn, machine_id)
+    job = conn.execute("SELECT * FROM jobs WHERE id=?", (delete_job,)).fetchone()
+    assert row["state"] == "failed"
+    assert row["last_error"] == "delete job lost its lease"
+    assert job["state"] == "failed"
+
+
+def test_stale_create_yields_to_pending_delete(conn, settings, user_id, fake_storage):
+    machine_id, create_job = make_machine(conn, user_id, "a")
+    conn.execute(
+        "UPDATE jobs SET state='running', locked_at=0, attempts=1 WHERE id=?", (create_job,)
+    )
+    request_delete(conn, machine_id, user_id, False, now=1)
+    driver = FakeDriver()
+    p = Provisioner(conn, driver, settings, now=lambda: 1000, wait_ready=lambda **kw: True)
+
+    p.reconcile()
+
+    create = conn.execute("SELECT * FROM jobs WHERE id=?", (create_job,)).fetchone()
+    assert create["state"] == "cancelled"
+
+    p.run_once()
+
+    row = get_machine(conn, machine_id)
+    assert row["state"] == "deleted" and row["ssh_port"] is None
+    assert fake_storage["removed"]

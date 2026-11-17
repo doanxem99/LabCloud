@@ -67,7 +67,8 @@ class Provisioner:
         now = self._now()
         for job in repo.reclaim_stale_jobs(self.conn, now, JOB_LEASE_S):
             if job["kind"] != "create":
-                continue  # a stale delete job is retried by the queue, not compensated
+                self._requeue_stale_delete(job, now)
+                continue
             # The stalled claim still counts as one attempt; never retry it.
             self.conn.execute(
                 "UPDATE jobs SET attempts = MAX(attempts, 1) WHERE id = ?", (job["id"],)
@@ -76,12 +77,35 @@ class Provisioner:
             if row is None:
                 self._fail_orphan_job(job["id"], f"machine {job['machine_id']} is gone")
                 continue
+            if row["state"] == "deleting":
+                # A delete requested during the stalled create owns the cleanup.
+                repo.finish_job(self.conn, job["id"], "cancelled", now)
+                continue
             self._safe_compensate(
                 job, row, spec_from_row(row, self.settings), "stale create job"
             )
         for row in repo.list_machines(self.conn, None):
             if row["state"] == "running":
                 self._reconcile_running(row, now)
+
+    def _requeue_stale_delete(self, job: sqlite3.Row, now: int) -> None:
+        if job["attempts"] >= DELETE_ATTEMPTS:
+            row = repo.get_machine(self.conn, job["machine_id"])
+            if row is not None:
+                repo.set_machine(
+                    self.conn,
+                    row["id"],
+                    "failed",
+                    now,
+                    last_error="delete job lost its lease",
+                )
+            repo.finish_job(
+                self.conn, job["id"], "failed", now, error="delete job lost its lease"
+            )
+            return
+        self.conn.execute(
+            "UPDATE jobs SET state = 'queued', locked_at = NULL WHERE id = ?", (job["id"],)
+        )
 
     def _reconcile_running(self, row: sqlite3.Row, now: int) -> None:
         spec = spec_from_row(row, self.settings)
