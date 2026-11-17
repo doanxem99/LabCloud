@@ -35,7 +35,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     machine_id INTEGER NOT NULL REFERENCES machines(id),
     kind TEXT NOT NULL CHECK (kind IN ('create', 'delete')),
-    state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed')),
+    state TEXT NOT NULL CHECK (
+        state IN ('queued', 'running', 'done', 'failed', 'cancelled')
+    ),
     attempts INTEGER NOT NULL DEFAULT 0,
     locked_at INTEGER,
     created_at INTEGER NOT NULL,

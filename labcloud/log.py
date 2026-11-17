@@ -8,13 +8,14 @@ class JsonFormatter(logging.Formatter):
         self.component = component
 
     def format(self, record: logging.LogRecord) -> str:
-        return json.dumps(
-            {
-                "component": self.component,
-                "level": record.levelname,
-                "message": record.getMessage(),
-            }
-        )
+        payload = {
+            "component": self.component,
+            "level": record.levelname,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["traceback"] = self.formatException(record.exc_info)
+        return json.dumps(payload)
 
 
 def configure_logging(component: str) -> None:

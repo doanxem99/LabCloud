@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 from pathlib import Path
 
 from labcloud.config import load_settings
@@ -27,6 +28,25 @@ def test_json_log_line_has_component_and_message():
     record = logging.LogRecord("labcloud", logging.INFO, __file__, 1, "job done", None, None)
     payload = json.loads(JsonFormatter("provisioner").format(record))
     assert payload == {"component": "provisioner", "level": "INFO", "message": "job done"}
+
+
+def test_json_log_line_includes_traceback_for_exception():
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        exc_info = sys.exc_info()
+    record = logging.LogRecord("labcloud", logging.ERROR, __file__, 1, "job failed", None, exc_info)
+    payload = json.loads(JsonFormatter("provisioner").format(record))
+    assert payload["component"] == "provisioner" and payload["message"] == "job failed"
+    assert "ValueError: boom" in payload["traceback"]
+
+
+def test_jobs_accept_cancelled_state(conn, machine_id):
+    conn.execute("UPDATE jobs SET state = 'cancelled' WHERE machine_id = ?", (machine_id,))
+    state = conn.execute(
+        "SELECT state FROM jobs WHERE machine_id = ?", (machine_id,)
+    ).fetchone()["state"]
+    assert state == "cancelled"
 
 
 def test_shared_fixtures_are_wired(conn, settings, user_id, machine_id):
