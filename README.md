@@ -226,10 +226,13 @@ bash scripts/e2e.sh
 The script logs in, creates a machine, waits for it to become `running` within
 120 seconds, verifies SSH and guest hardening, then triggers and waits for the
 disk, dead-service and failed-login alerts plus the disk and reachable recovery
-messages. It asserts a `telegram sent` log line for each transition when
-Telegram is configured, deletes the machine, and checks that the port is
-released. It prints `E2E PASS` only when every check holds; any other outcome
-prints the failing check and exits non-zero.
+messages. A stopped sshd is observed as a `reachable` alert because the poller
+reaches the guest over SSH; phase 1 has no separate service checker. The script
+asserts a `telegram sent` log line for each transition when Telegram is
+configured, deletes the machine, and checks that the port is released. It prints
+`E2E PASS` only when every check holds; any other outcome prints the failing
+check and exits non-zero. The disk and dead-service alert checks run in this
+script; the Windows-host SSH check stays manual.
 
 The spec's Windows-host SSH check is manual. Create a machine from the web UI,
 then run this from a Windows terminal:
@@ -252,6 +255,8 @@ forwarding.
 - Machines are destroyed when deleted; deleting is immediate and permanent.
 - SSH host ports are 2201-2299 and only SSH is forwarded to localhost; extra
   ports opened in developer mode stay guest-only.
+- A stopped sshd surfaces as a `reachable` alert; phase 1 has no separate sshd
+  service check.
 - The web process is unprivileged, but it shares the `labcloud` group so the WAL
   database stays writable. It can therefore read the database, audit log and all
   users' public keys, plus the installed source tree; it cannot read

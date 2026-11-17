@@ -78,6 +78,11 @@ from labcloud.config import load_settings
 s = load_settings()
 print("yes" if s.telegram_bot_token and s.telegram_chat_id else "no")
 ')
+poll_interval_s=$("$PYTHON" -c '
+from labcloud.config import load_settings
+print(load_settings().poll_interval_s)
+')
+ssh_restart_after_s=$(( poll_interval_s + 30 ))
 
 wait_for_alert() {
     local check=$1 state=$2 deadline
@@ -219,11 +224,17 @@ wait_for_alert disk resolved
 wait_for_telegram "$DISK_CLEAR" "disk resolved"
 note "disk alert fired and resolved"
 
+# A dead sshd is observed as the reachable alert: the poller reaches the guest
+# over SSH. Schedule the restart from inside the guest before stopping it, so
+# the e2e does not need the channel it just closed. Keep sshd down for longer
+# than one poller pass, otherwise the next probe may see it already recovered.
 SSH_START=$(date +%s)
-guest 'sudo -n systemctl stop ssh' || true
+guest "sudo -n systemd-run --on-active=$ssh_restart_after_s --unit=e2e-restart-ssh systemctl start ssh" \
+    || fail "cannot schedule the ssh restart in the guest"
+guest 'sudo -n systemctl stop ssh.socket ssh.service 2>/dev/null || sudo -n systemctl stop ssh' \
+    || fail "cannot stop ssh in the guest"
 wait_for_alert reachable firing
 wait_for_telegram "$SSH_START" "reachable firing"
-guest 'sudo -n systemctl start ssh'
 SSH_CLEAR=$(date +%s)
 wait_for_alert reachable resolved
 wait_for_telegram "$SSH_CLEAR" "reachable resolved"
