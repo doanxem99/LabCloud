@@ -143,7 +143,7 @@ Expected: FAIL, import error.
 
 - [ ] **Step 3: Implement validation and key parsing**
 
-Use stdlib `base64` and `hashlib` for the fingerprint, and plain regex for names (`[a-z][a-z0-9-]{2,31}`, reserved names `admin`, `root`, `labcloud` rejected for usernames only). Strict key parsing: split into type, base64 body, optional comment; accept `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`; decode with `base64.b64decode(validate=True)`; reject control characters and newlines. Ports: split on commas, strip, dedupe preserving order, each 1-65535, max 8. Sizes are the exact Global Constraints values.
+Use stdlib `base64` and `hashlib` for the fingerprint, and plain regex for names (`[a-z][a-z0-9-]{2,31}`, reserved names `root`, `labcloud` rejected for usernames only; `admin` is a valid account name). Strict key parsing: split into type, base64 body, optional comment; accept `ssh-ed25519`, `ssh-rsa`, `ecdsa-sha2-nistp256`; decode with `base64.b64decode(validate=True)`; reject control characters and newlines. Ports: split on commas, strip, dedupe preserving order, each 1-65535, max 8. Sizes are the exact Global Constraints values.
 
 - [ ] **Step 4: Run tests, then commit**
 
