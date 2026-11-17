@@ -28,8 +28,15 @@ class LibvirtDriver:
         domain = self._conn.defineXML(domain_xml(spec))
         if domain is None:
             raise RuntimeError(f"libvirt refused to define domain {spec.name}")
-        domain.setAutostart(1)
-        domain.create()
+        try:
+            domain.setAutostart(1)
+            domain.create()
+        except self._libvirt.libvirtError:
+            try:
+                self.destroy(spec)
+            except self._libvirt.libvirtError:
+                pass  # keep the original failure
+            raise
 
     def destroy(self, spec: MachineSpec) -> None:
         domain = self._lookup(spec)
