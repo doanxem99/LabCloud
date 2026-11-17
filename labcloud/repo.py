@@ -1,0 +1,287 @@
+"""Repository layer: users, machines, quotas, ports and the job queue."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import uuid
+
+from labcloud.config import (
+    DEFAULT_GUEST_RAM_BUDGET_MB,
+    DEFAULT_PER_USER_LIMIT,
+    DEFAULT_SSH_PORT_END,
+    DEFAULT_SSH_PORT_START,
+)
+from labcloud.validate import MachineSize
+
+QUOTA_STATES = ("creating", "running", "stopped")
+RAM_STATES = ("creating", "running")
+CLOSED_STATES = ("deleting", "deleted")
+
+
+class QuotaExceeded(Exception):
+    """The per-user machine limit or the global RAM budget is exhausted."""
+
+
+class DuplicateMachineName(Exception):
+    """The owner already has a machine with this name."""
+
+
+class NoFreePort(Exception):
+    """Every SSH host port is taken."""
+
+
+class NotFound(Exception):
+    """The requested row does not exist or is already closed."""
+
+
+class Forbidden(Exception):
+    """The user may not perform this action."""
+
+
+def _now(now: int | None) -> int:
+    return int(time.time()) if now is None else now
+
+
+def _placeholders(values) -> str:
+    return ", ".join("?" for _ in values)
+
+
+def create_user(
+    conn: sqlite3.Connection,
+    username: str,
+    password_hash: str,
+    role: str = "user",
+    now: int | None = None,
+) -> int:
+    cursor = conn.execute(
+        "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
+        (username, password_hash, role, _now(now)),
+    )
+    return cursor.lastrowid
+
+
+def get_user_by_username(conn: sqlite3.Connection, username: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+
+
+def get_user(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+
+
+def list_users(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM users ORDER BY id").fetchall()
+
+
+def machine_count_for_user(conn: sqlite3.Connection, owner_id: int) -> int:
+    sql = (
+        "SELECT COUNT(*) FROM machines WHERE owner_id = ?"
+        f" AND state IN ({_placeholders(QUOTA_STATES)})"
+    )
+    return conn.execute(sql, (owner_id, *QUOTA_STATES)).fetchone()[0]
+
+
+def reserved_ram_mb(conn: sqlite3.Connection) -> int:
+    sql = (
+        "SELECT COALESCE(SUM(ram_mb), 0) FROM machines"
+        f" WHERE state IN ({_placeholders(RAM_STATES)})"
+    )
+    return conn.execute(sql, RAM_STATES).fetchone()[0]
+
+
+def _find_free_port(conn: sqlite3.Connection) -> int | None:
+    used = {
+        row["ssh_port"]
+        for row in conn.execute("SELECT ssh_port FROM machines WHERE ssh_port IS NOT NULL")
+    }
+    return next(
+        (
+            port
+            for port in range(DEFAULT_SSH_PORT_START, DEFAULT_SSH_PORT_END + 1)
+            if port not in used
+        ),
+        None,
+    )
+
+
+def create_machine(
+    conn: sqlite3.Connection,
+    *,
+    owner_id: int,
+    name: str,
+    size: MachineSize,
+    pubkey: str,
+    fingerprint: str,
+    ports: list[int],
+    ssh_user: str,
+    now: int,
+    bypass_user_limit: bool = False,
+) -> tuple[int, int]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if conn.execute(
+            "SELECT 1 FROM machines WHERE owner_id = ? AND name = ?", (owner_id, name)
+        ).fetchone():
+            raise DuplicateMachineName(f"machine {name!r} already exists")
+        if not bypass_user_limit and machine_count_for_user(conn, owner_id) >= DEFAULT_PER_USER_LIMIT:
+            raise QuotaExceeded(f"user {owner_id} already has {DEFAULT_PER_USER_LIMIT} machines")
+        ram_mb = reserved_ram_mb(conn) + size.ram_mb
+        if ram_mb > DEFAULT_GUEST_RAM_BUDGET_MB:
+            raise QuotaExceeded(
+                f"RAM budget exceeded: {ram_mb} MB > {DEFAULT_GUEST_RAM_BUDGET_MB} MB"
+            )
+        ssh_port = _find_free_port(conn)
+        if ssh_port is None:
+            raise NoFreePort(
+                f"no free SSH port in {DEFAULT_SSH_PORT_START}-{DEFAULT_SSH_PORT_END}"
+            )
+        machine_id = conn.execute(
+            "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, ssh_port,"
+            " ssh_user, pubkey, pubkey_fingerprint, extra_ports, domain_uuid, autostart,"
+            " created_at) VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            (
+                owner_id,
+                name,
+                size.vcpu,
+                size.ram_mb,
+                size.disk_gb,
+                ssh_port,
+                ssh_user,
+                pubkey,
+                fingerprint,
+                json.dumps(ports),
+                str(uuid.uuid4()),
+                now,
+            ),
+        ).lastrowid
+        job_id = conn.execute(
+            "INSERT INTO jobs (machine_id, kind, state, created_at) VALUES (?, 'create', 'queued', ?)",
+            (machine_id, now),
+        ).lastrowid
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return machine_id, job_id
+
+
+def get_machine(conn: sqlite3.Connection, machine_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM machines WHERE id = ?", (machine_id,)).fetchone()
+
+
+def list_machines(
+    conn: sqlite3.Connection, owner_id: int | None, include_deleted: bool = False
+) -> list[sqlite3.Row]:
+    clauses = []
+    params: list[int] = []
+    if owner_id is not None:
+        clauses.append("owner_id = ?")
+        params.append(owner_id)
+    if not include_deleted:
+        clauses.append("deleted_at IS NULL")
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    return conn.execute(f"SELECT * FROM machines{where} ORDER BY id", params).fetchall()
+
+
+def _machine_columns(conn: sqlite3.Connection) -> set[str]:
+    return {row["name"] for row in conn.execute("PRAGMA table_info(machines)")}
+
+
+def set_machine(
+    conn: sqlite3.Connection, machine_id: int, state: str, now: int, **fields
+) -> None:
+    if state == "deleted":
+        fields.setdefault("deleted_at", now)
+    unknown = set(fields) - _machine_columns(conn)
+    if unknown:
+        raise ValueError(f"unknown machine field: {', '.join(sorted(unknown))}")
+    assignments = ["state = ?"]
+    params: list = [state]
+    for column, value in fields.items():
+        assignments.append(f"{column} = ?")
+        params.append(value)
+    params.append(machine_id)
+    cursor = conn.execute(
+        f"UPDATE machines SET {', '.join(assignments)} WHERE id = ?", params
+    )
+    if cursor.rowcount == 0:
+        raise NotFound(f"machine {machine_id} not found")
+
+
+def free_port(conn: sqlite3.Connection, machine_id: int) -> None:
+    cursor = conn.execute("UPDATE machines SET ssh_port = NULL WHERE id = ?", (machine_id,))
+    if cursor.rowcount == 0:
+        raise NotFound(f"machine {machine_id} not found")
+
+
+def request_delete(
+    conn: sqlite3.Connection, machine_id: int, user_id: int, is_admin: bool, now: int
+) -> int:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        machine = get_machine(conn, machine_id)
+        if machine is None or machine["state"] in CLOSED_STATES:
+            raise NotFound(f"machine {machine_id} not found")
+        if not is_admin and machine["owner_id"] != user_id:
+            raise Forbidden(f"user {user_id} does not own machine {machine_id}")
+        conn.execute("UPDATE machines SET state = 'deleting' WHERE id = ?", (machine_id,))
+        job_id = conn.execute(
+            "INSERT INTO jobs (machine_id, kind, state, created_at) VALUES (?, 'delete', 'queued', ?)",
+            (machine_id, now),
+        ).lastrowid
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    return job_id
+
+
+def claim_next_job(
+    conn: sqlite3.Connection, now: int, lease_s: int = 300
+) -> sqlite3.Row | None:
+    return conn.execute(
+        "UPDATE jobs SET state='running', locked_at=?, started_at=COALESCE(started_at, ?),"
+        " attempts=attempts+1"
+        " WHERE id = (SELECT id FROM jobs WHERE state='queued' ORDER BY id LIMIT 1)"
+        " RETURNING *",
+        (now, now),
+    ).fetchone()
+
+
+def finish_job(
+    conn: sqlite3.Connection,
+    job_id: int,
+    state: str,
+    now: int,
+    error: str | None = None,
+) -> None:
+    conn.execute(
+        "UPDATE jobs SET state = ?, finished_at = ?, error = ?, locked_at = NULL WHERE id = ?",
+        (state, now, error, job_id),
+    )
+
+
+def reclaim_stale_jobs(
+    conn: sqlite3.Connection, now: int, lease_s: int = 300
+) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM jobs WHERE state = 'running' AND locked_at IS NOT NULL"
+        " AND locked_at < ? ORDER BY id",
+        (now - lease_s,),
+    ).fetchall()
+
+
+def add_audit(
+    conn: sqlite3.Connection,
+    user_id: int | None,
+    action: str,
+    machine_id: int | None = None,
+    now: int | None = None,
+) -> None:
+    conn.execute(
+        "INSERT INTO audit (user_id, action, machine_id, at) VALUES (?, ?, ?, ?)",
+        (user_id, action, machine_id, _now(now)),
+    )

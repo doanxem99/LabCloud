@@ -1,0 +1,263 @@
+import json
+
+import pytest
+
+from conftest import TEST_PUBKEY, make_machine
+from labcloud.repo import (
+    DuplicateMachineName,
+    Forbidden,
+    NoFreePort,
+    NotFound,
+    QuotaExceeded,
+    add_audit,
+    claim_next_job,
+    create_machine,
+    create_user,
+    finish_job,
+    free_port,
+    get_machine,
+    get_user,
+    get_user_by_username,
+    list_machines,
+    list_users,
+    machine_count_for_user,
+    reclaim_stale_jobs,
+    request_delete,
+    reserved_ram_mb,
+    set_machine,
+)
+from labcloud.validate import SIZES
+
+
+def _row(conn, machine_id):
+    return get_machine(conn, machine_id)
+
+
+def _count(conn, table):
+    return conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+
+def test_create_machine_stores_fields(conn, user_id):
+    machine_id, job_id = create_machine(
+        conn,
+        owner_id=user_id,
+        name="web-1",
+        size=SIZES["small"],
+        pubkey=TEST_PUBKEY,
+        fingerprint="SHA256:fp",
+        ports=[8080, 9090],
+        ssh_user="dev",
+        now=111,
+    )
+    row = _row(conn, machine_id)
+    assert row["state"] == "creating"
+    assert (row["vcpu"], row["ram_mb"], row["disk_gb"]) == (1, 1024, 10)
+    assert row["ssh_port"] == 2201
+    assert row["ssh_user"] == "dev"
+    assert row["pubkey"] == TEST_PUBKEY
+    assert row["pubkey_fingerprint"] == "SHA256:fp"
+    assert json.loads(row["extra_ports"]) == [8080, 9090]
+    assert row["domain_uuid"] and row["autostart"] == 1
+    assert (row["created_at"], row["deleted_at"]) == (111, None)
+    job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    assert (job["kind"], job["state"], job["machine_id"]) == ("create", "queued", machine_id)
+
+
+def test_quota_counts_only_active_states(conn, user_id):
+    m1, _ = make_machine(conn, user_id, "alpha")
+    make_machine(conn, user_id, "bravo")
+    set_machine(conn, m1, "failed", now=1)
+    make_machine(conn, user_id, "charlie")
+    with pytest.raises(QuotaExceeded):
+        make_machine(conn, user_id, "delta")
+
+
+def test_stopped_machine_frees_ram_not_user_slot(conn, user_id):
+    m1, _ = make_machine(conn, user_id, "alpha")
+    m2, _ = make_machine(conn, user_id, "bravo")
+    set_machine(conn, m1, "stopped", now=1)
+    set_machine(conn, m2, "stopped", now=1)
+    assert reserved_ram_mb(conn) == 0
+    assert machine_count_for_user(conn, user_id) == 2
+    with pytest.raises(QuotaExceeded):
+        make_machine(conn, user_id, "charlie")
+
+
+def test_global_ram_budget_ignores_user_bypass(conn, admin_id):
+    make_machine(conn, admin_id, "alpha", size=SIZES["large"], bypass=True)
+    make_machine(conn, admin_id, "bravo", size=SIZES["large"], bypass=True)
+    with pytest.raises(QuotaExceeded):
+        make_machine(conn, admin_id, "charlie", size=SIZES["small"], bypass=True)
+
+
+def test_lowest_free_port(conn, user_id):
+    a, _ = make_machine(conn, user_id, "alpha")
+    b, _ = make_machine(conn, user_id, "bravo")
+    assert (_row(conn, a)["ssh_port"], _row(conn, b)["ssh_port"]) == (2201, 2202)
+
+
+def test_duplicate_machine_name(conn, user_id):
+    make_machine(conn, user_id, "alpha")
+    with pytest.raises(DuplicateMachineName):
+        make_machine(conn, user_id, "alpha")
+
+
+def test_failed_insert_leaves_no_machine_or_job(conn, user_id):
+    make_machine(conn, user_id, "alpha", size=SIZES["large"])
+    make_machine(conn, user_id, "bravo", size=SIZES["large"])
+    with pytest.raises(QuotaExceeded):
+        make_machine(conn, user_id, "charlie", size=SIZES["small"])
+    assert _count(conn, "machines") == 2
+    assert _count(conn, "jobs") == 2
+
+
+def test_no_free_port(conn, user_id):
+    for port in range(2201, 2300):
+        conn.execute(
+            "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, ssh_port,"
+            " ssh_user, pubkey, extra_ports, created_at)"
+            " VALUES (?, ?, 'failed', 1, 1024, 10, ?, 'dev', 'k', '[]', 0)",
+            (user_id, f"m-{port}", port),
+        )
+    with pytest.raises(NoFreePort):
+        make_machine(conn, user_id, "wanted", bypass=True)
+
+
+def test_free_port_reuses_lowest_port(conn, user_id):
+    a, _ = make_machine(conn, user_id, "alpha")
+    make_machine(conn, user_id, "bravo")
+    free_port(conn, a)
+    assert _row(conn, a)["ssh_port"] is None
+    c, _ = make_machine(conn, user_id, "charlie", bypass=True)
+    assert _row(conn, c)["ssh_port"] == 2201
+
+
+def test_request_delete_by_owner(conn, user_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    job_id = request_delete(conn, machine_id, user_id, False, now=50)
+    job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    assert (job["kind"], job["state"], job["machine_id"]) == ("delete", "queued", machine_id)
+    assert job["created_at"] == 50
+    assert _row(conn, machine_id)["state"] == "deleting"
+
+
+def test_request_delete_by_admin(conn, user_id, admin_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    request_delete(conn, machine_id, admin_id, True, now=50)
+    assert _row(conn, machine_id)["state"] == "deleting"
+
+
+def test_request_delete_forbidden_for_other_user(conn, user_id, admin_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    with pytest.raises(Forbidden):
+        request_delete(conn, machine_id, admin_id, False, now=50)
+    assert _row(conn, machine_id)["state"] == "creating"
+
+
+def test_request_delete_missing_or_already_deleting(conn, user_id):
+    with pytest.raises(NotFound):
+        request_delete(conn, 999, user_id, False, now=50)
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    request_delete(conn, machine_id, user_id, False, now=50)
+    with pytest.raises(NotFound):
+        request_delete(conn, machine_id, user_id, False, now=51)
+    assert _count(conn, "jobs") == 2
+
+
+def test_set_machine_fields_and_deleted_at(conn, user_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    set_machine(conn, machine_id, "running", now=10, last_error="boom")
+    row = _row(conn, machine_id)
+    assert (row["state"], row["last_error"]) == ("running", "boom")
+    set_machine(conn, machine_id, "deleted", now=20)
+    row = _row(conn, machine_id)
+    assert (row["state"], row["deleted_at"]) == ("deleted", 20)
+
+
+def test_set_machine_rejects_unknown_field(conn, user_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    with pytest.raises(ValueError):
+        set_machine(conn, machine_id, "running", now=1, bogus=3)
+
+
+def test_list_machines_filters_owner_and_deleted(conn, user_id, admin_id):
+    mine, _ = make_machine(conn, user_id, "alpha")
+    make_machine(conn, admin_id, "bravo")
+    assert len(list_machines(conn, user_id)) == 1
+    assert len(list_machines(conn, None)) == 2
+    set_machine(conn, mine, "deleted", now=5)
+    assert list_machines(conn, user_id) == []
+    assert len(list_machines(conn, user_id, include_deleted=True)) == 1
+    assert len(list_machines(conn, None)) == 1
+    assert len(list_machines(conn, None, include_deleted=True)) == 2
+
+
+def test_add_audit(conn, user_id, machine_id):
+    add_audit(conn, user_id, "create", machine_id=machine_id, now=7)
+    row = conn.execute("SELECT * FROM audit").fetchone()
+    assert (row["user_id"], row["action"], row["machine_id"], row["at"]) == (
+        user_id,
+        "create",
+        machine_id,
+        7,
+    )
+
+
+def test_add_audit_defaults_now(conn, user_id):
+    add_audit(conn, user_id, "login")
+    row = conn.execute("SELECT * FROM audit").fetchone()
+    assert row["machine_id"] is None and row["at"] > 0
+
+
+def test_claim_next_job_in_order(conn, user_id):
+    _, job1 = make_machine(conn, user_id, "alpha")
+    _, job2 = make_machine(conn, user_id, "bravo")
+    first = claim_next_job(conn, now=100)
+    assert first["id"] == job1
+    assert (first["state"], first["locked_at"], first["started_at"], first["attempts"]) == (
+        "running",
+        100,
+        100,
+        1,
+    )
+    second = claim_next_job(conn, now=200)
+    assert (second["id"], second["started_at"]) == (job2, 200)
+    assert claim_next_job(conn, now=300) is None
+
+
+def test_finish_job(conn, user_id):
+    _, job_id = make_machine(conn, user_id, "alpha")
+    claim_next_job(conn, now=100)
+    finish_job(conn, job_id, "failed", now=150, error="boom")
+    row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+    assert (row["state"], row["finished_at"], row["error"], row["locked_at"]) == (
+        "failed",
+        150,
+        "boom",
+        None,
+    )
+
+
+def test_reclaim_stale_jobs(conn, user_id):
+    _, job_id = make_machine(conn, user_id, "alpha")
+    claim_next_job(conn, now=1000)
+    assert reclaim_stale_jobs(conn, now=1250) == []
+    stale = reclaim_stale_jobs(conn, now=1301)
+    assert [row["id"] for row in stale] == [job_id]
+    assert _count(conn, "jobs") == 1
+    assert conn.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()[0] == "running"
+
+
+def test_create_and_lookup_users(conn):
+    user_id = create_user(conn, "bob", "hash", now=42)
+    assert isinstance(user_id, int)
+    row = get_user_by_username(conn, "bob")
+    assert (row["id"], row["role"], row["created_at"]) == (user_id, "user", 42)
+    assert get_user(conn, user_id)["username"] == "bob"
+    assert [r["username"] for r in list_users(conn)] == ["bob"]
+    assert get_user(conn, 999) is None
+    assert get_user_by_username(conn, "nobody") is None
+
+
+def test_get_machine_missing(conn):
+    assert get_machine(conn, 999) is None
