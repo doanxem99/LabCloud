@@ -197,7 +197,7 @@ guest 'df /' >/dev/null || fail "df failed in the guest"
 [ "$(guest 'systemctl is-active ssh' || true)" = active ] || fail "sshd is not active in the guest"
 note "SSH, ready marker, df and sshd"
 
-hardening=$(guest "sudo -n sshd -T | grep -Ec '^(passwordauthentication no|permitrootlogin prohibit-password)$'" || true)
+hardening=$(guest "sudo -n sshd -T | grep -Ec '^(passwordauthentication no|permitrootlogin (prohibit|without)-password)$'" || true)
 [ "$hardening" = 2 ] || fail "sshd -T did not show the hardened SSH settings"
 guest "sudo -n ufw status | grep -q 'Status: active'" || fail "ufw is not active in the guest"
 [ "$(guest 'systemctl is-enabled unattended-upgrades' || true)" = enabled ] \
