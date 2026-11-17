@@ -1,7 +1,7 @@
 import re
 from dataclasses import dataclass
 
-NAME_RE = re.compile(r"[a-z][a-z0-9-]{2,31}")
+NAME_RE = re.compile(r"[a-z][a-z0-9-]{1,30}[a-z0-9]")
 VCPU_RANGE = (1, 4)
 RAM_RANGE = (512, 6144)
 DISK_RANGE = (8, 40)

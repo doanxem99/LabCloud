@@ -75,7 +75,8 @@ def test_machine_name_accepts(name):
 
 
 @pytest.mark.parametrize(
-    "name", ["", "ab", "a" * 33, "Abc", "1abc", "a_b", "-abc", "a b"]
+    "name",
+    ["", "ab", "a" * 33, "Abc", "1abc", "a_b", "-abc", "a b", "abc-", "a--"],
 )
 def test_machine_name_rejects(name):
     with pytest.raises(ValueError):
