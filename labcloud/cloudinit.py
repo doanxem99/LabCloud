@@ -7,7 +7,7 @@ from pathlib import Path, PurePosixPath
 from labcloud.validate import PORT_RANGE, validate_machine_name, validate_username
 
 DEFAULT_READY_PATH = "/var/lib/labcloud/ready"
-SSHD_CONFIG_PATH = "/etc/ssh/sshd_config.d/99-labcloud.conf"
+SSHD_CONFIG_PATH = "/etc/ssh/sshd_config.d/00-labcloud.conf"
 SSH_PORT = 22
 
 
@@ -64,7 +64,8 @@ def render_user_data(
         "      PubkeyAuthentication yes",
         "",
         "runcmd:",
-        # Fail cloud-init loudly instead of silently skipping hardening.
+        # Fail cloud-init loudly on any failed hardening step instead of reaching the ready marker.
+        "  - set -e",
         "  - command -v ufw unattended-upgrade",
         f"  - mkdir -p {shlex.quote(lib_dir)}",
         "  - ufw default deny incoming",
@@ -73,8 +74,10 @@ def render_user_data(
     lines += [f"  - ufw allow {port}/tcp" for port in open_ports]
     lines += [
         "  - ufw --force enable",
-        "  - systemctl reload ssh",
+        "  - systemctl reload ssh || systemctl restart ssh",
         "  - systemctl enable --now unattended-upgrades",
+        # Verify the effective sshd config; under set -e a miss blocks the ready marker.
+        "  - sshd -T | grep -qx 'passwordauthentication no'",
         # Last: the poller treats this marker as "boot finished".
         f"  - touch {shlex.quote(ready_path)}",
     ]

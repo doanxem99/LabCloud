@@ -48,17 +48,25 @@ def test_user_data_owner_account_and_ssh_policy():
     assert "ssh_pwauth: false" in ud
     assert "disable_root: true" in ud
     assert "KbdInteractiveAuthentication no" in ud
-    assert "/etc/ssh/sshd_config.d/99-labcloud.conf" in ud
+    assert "/etc/ssh/sshd_config.d/00-labcloud.conf" in ud
+    assert "99-labcloud.conf" not in ud
 
 
 def test_runcmd_fails_loudly_first_and_marks_ready_last():
     ud = _user_data()
     cmds = _runcmd(ud)
-    assert cmds[0] == "command -v ufw unattended-upgrade"
+    assert cmds[0] == "set -e"
+    assert cmds[1] == "command -v ufw unattended-upgrade"
     assert cmds[-1] == "touch /var/lib/labcloud/ready"
     assert "ufw --force enable" in cmds
+    assert "sshd -T | grep -qx 'passwordauthentication no'" in cmds
     assert cmds.index("command -v ufw unattended-upgrade") < cmds.index("ufw default deny incoming")
-    assert cmds.index("ufw --force enable") < cmds.index("systemctl reload ssh")
+    assert cmds.index("ufw --force enable") < cmds.index("sshd -T | grep -qx 'passwordauthentication no'")
+    assert cmds.index("sshd -T | grep -qx 'passwordauthentication no'") < cmds.index(
+        "touch /var/lib/labcloud/ready"
+    )
+    assert "systemctl reload ssh || systemctl restart ssh" in cmds
+    assert "systemctl reload ssh" not in cmds
     assert not any(cmd.startswith("apt") or "install" in cmd for cmd in cmds)
 
 
