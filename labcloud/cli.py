@@ -56,16 +56,21 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    settings = load_settings()
-    conn = connect(settings.db_path)
+    conn = None
     try:
+        settings = load_settings()
+        conn = connect(settings.db_path)
         init_db(conn)
         if args.command == "init-db":
             print(f"initialised {settings.db_path}")
         elif args.command == "seed-admin":
-            password = os.environ.get("LABCLOUD_ADMIN_PASSWORD") or getpass.getpass(
-                "Admin password: "
-            )
+            password = os.environ.get("LABCLOUD_ADMIN_PASSWORD")
+            if not password:
+                try:
+                    password = getpass.getpass("Admin password: ")
+                except (EOFError, KeyboardInterrupt):
+                    print("error: admin password required", file=sys.stderr)
+                    return 1
             user_id = seed_admin(conn, args.username, password)
             print(f"created admin {args.username!r} (id {user_id})")
         else:
@@ -73,11 +78,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"created {len(ids)} test users with password {TEST_USER_PASSWORD!r}")
             for name in _fake_usernames(args.count):
                 print(name)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
     return 0
 
 

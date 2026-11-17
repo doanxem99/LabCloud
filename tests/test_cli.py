@@ -81,6 +81,26 @@ def test_main_seed_users_prints_names_and_password(conn, settings, monkeypatch, 
     assert conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 3
 
 
+def test_main_missing_config_reports_error(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("LABCLOUD_CONFIG", str(tmp_path / "missing.toml"))
+    assert main(["init-db"]) == 1
+    captured = capsys.readouterr()
+    assert "error:" in captured.err
+    assert captured.out == ""
+
+
+def test_main_seed_admin_eof_reports_error(settings, monkeypatch, capsys):
+    monkeypatch.setattr("labcloud.cli.load_settings", lambda: settings)
+    monkeypatch.delenv("LABCLOUD_ADMIN_PASSWORD", raising=False)
+
+    def eof(prompt):
+        raise EOFError
+
+    monkeypatch.setattr("labcloud.cli.getpass.getpass", eof)
+    assert main(["seed-admin"]) == 1
+    assert "error: admin password required" in capsys.readouterr().err
+
+
 def test_main_init_db_creates_schema(settings, monkeypatch, capsys):
     monkeypatch.setattr("labcloud.cli.load_settings", lambda: settings)
     assert main(["init-db"]) == 0
