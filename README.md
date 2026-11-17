@@ -50,19 +50,32 @@ Reopen Ubuntu 24.04. The new memory limit applies to the next WSL start.
 
 ## Install
 
-Run from the repository root inside WSL:
+Run from the repository root inside WSL. The password is read without echo and
+is never part of a command line or shell history:
 
 ```bash
-sudo LABCLOUD_ADMIN_PASSWORD='choose-a-strong-password' bash scripts/install.sh
+sudo bash -c '
+  read -rs -p "LabCloud admin password: " LABCLOUD_ADMIN_PASSWORD
+  echo
+  export LABCLOUD_ADMIN_PASSWORD
+  bash scripts/install.sh
+  unset LABCLOUD_ADMIN_PASSWORD
+'
 ```
 
 The password is used once to seed the `admin` user and is never written to a
 file. Without it the install still completes; seed the admin later with:
 
 ```bash
-sudo LABCLOUD_ADMIN_PASSWORD='choose-a-strong-password' \
-  /usr/sbin/runuser -u labcloud -- env LABCLOUD_CONFIG=/etc/labcloud/config.toml \
-  /opt/labcloud/.venv/bin/python -m labcloud.cli seed-admin
+sudo bash -c '
+  read -rs -p "LabCloud admin password: " LABCLOUD_ADMIN_PASSWORD
+  echo
+  LABCLOUD_CONFIG=/etc/labcloud/config.toml \
+    LABCLOUD_ADMIN_PASSWORD="$LABCLOUD_ADMIN_PASSWORD" \
+    /usr/sbin/runuser -u labcloud -- \
+    /opt/labcloud/.venv/bin/python -m labcloud.cli seed-admin
+  unset LABCLOUD_ADMIN_PASSWORD
+'
 ```
 
 The installer is idempotent: it keeps an existing config, management key and
@@ -177,8 +190,11 @@ poll_interval_s = 60
 alert_repeat_s = 21600
 ```
 
-Restart the affected units after editing. Changing `session_secret` logs every
-user out.
+Restart the affected units after editing `config.toml`. Because the web process
+reads `web.toml`, changes to `[db] path` or `[web] session_secret` need a rerun
+of `scripts/install.sh` to rewrite it, followed by
+`sudo systemctl restart labcloud-web`. Changing `session_secret` logs every user
+out.
 
 ## Tests
 
@@ -216,3 +232,8 @@ check and exits non-zero.
 - Two machines per user by default; the global RAM budget also caps creates.
 - Machines are destroyed when deleted; deleting is immediate and permanent.
 - The port range is 2201-2299 and only localhost forwards are created.
+- The web process is unprivileged, but it shares the `labcloud` group so the WAL
+  database stays writable. It can therefore read the database, audit log and all
+  users' public keys, plus the installed source tree; it cannot read
+  `config.toml` or the management key, and it has no access to the guest image
+  directory.

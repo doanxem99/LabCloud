@@ -15,7 +15,7 @@ Restart=always
 RestartSec=5
 NoNewPrivileges=yes
 ProtectSystem=full
-ReadWritePaths=/var/lib/labcloud /var/lib/libvirt/images/labcloud
+ReadWritePaths=/var/lib/labcloud
 StandardOutput=journal
 StandardError=journal
 

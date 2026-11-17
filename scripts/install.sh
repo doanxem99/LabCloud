@@ -2,7 +2,7 @@
 # Install LabCloud on Ubuntu 24.04 inside WSL2. Run as root; safe to rerun.
 set -euo pipefail
 
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 INSTALL_DIR=/opt/labcloud
 DATA_DIR=/var/lib/labcloud
 CONF_DIR=/etc/labcloud
@@ -23,8 +23,9 @@ step() {
     echo "==> $*"
 }
 
-[ "$(id -u)" -eq 0 ] || fail "run as root: sudo LABCLOUD_ADMIN_PASSWORD='...' bash scripts/install.sh"
+[ "$(id -u)" -eq 0 ] || fail "run as root. Set LABCLOUD_ADMIN_PASSWORD first; see README.md"
 [ -d /run/systemd/system ] || fail "systemd is not running; set systemd=true under [boot] in .wslconfig, run wsl --shutdown, reopen WSL"
+[ "$REPO_DIR" != "$(realpath -m "$INSTALL_DIR")" ] || fail "run the installer from the git checkout, not from $INSTALL_DIR"
 
 read -r MEM_KB _ < <(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
 MEM_MB=$((MEM_KB / 1024))
@@ -130,18 +131,33 @@ chmod 600 "$CONFIG"
 
 # The web user is in the labcloud group, so this file carries only what the web
 # process needs. The full config stays 0600 and the web process never sees the
-# Telegram token or the management key path.
+# Telegram token or the management key. Both values come from config.toml, so a
+# changed DB path cannot split the web process onto another database.
 step "writing web configuration"
-SESSION_SECRET="$(awk -F'"' '/^session_secret[[:space:]]*=/ {print $2; exit}' "$CONFIG")"
-[ -n "$SESSION_SECRET" ] || fail "cannot read web.session_secret from $CONFIG"
 WEB_CONFIG="$CONF_DIR/web.toml"
-cat >"$WEB_CONFIG" <<EOF
-[db]
-path = "$DATA_DIR/labcloud.db"
+(
+    umask 077
+    python3 - "$CONFIG" "$WEB_CONFIG" <<'PY'
+import json
+import sys
+import tomllib
+from pathlib import Path
 
-[web]
-session_secret = "$SESSION_SECRET"
-EOF
+data = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+secret = data.get("web", {}).get("session_secret", "")
+db_path = data.get("db", {}).get("path", "/var/lib/labcloud/labcloud.db")
+if not secret:
+    raise SystemExit(f"web.session_secret is required in {sys.argv[1]}")
+Path(sys.argv[2]).write_text(
+    "[db]\npath = "
+    + json.dumps(db_path)
+    + "\n\n[web]\nsession_secret = "
+    + json.dumps(secret)
+    + "\n",
+    encoding="utf-8",
+)
+PY
+)
 chown "$ADMIN_USER:$ADMIN_USER" "$WEB_CONFIG"
 chmod 640 "$WEB_CONFIG"
 
@@ -161,7 +177,7 @@ shopt -s dotglob nullglob
 for entry in "$REPO_DIR"/*; do
     name="${entry##*/}"
     case "$name" in
-    .git | .venv | .pytest_cache | *.egg-info) continue ;;
+    .git | .superpowers | .venv | .pytest_cache | *.egg-info) continue ;;
     esac
     rm -rf "${INSTALL_DIR:?}/$name"
     cp -a "$entry" "$INSTALL_DIR/$name"
@@ -178,13 +194,15 @@ chmod -R g+rX "$INSTALL_DIR"
 step "initialising the database"
 (
     umask 002
-    "$RUNUSER" -u "$ADMIN_USER" -- env LABCLOUD_CONFIG="$CONFIG" \
+    # Environment assignments go to runuser itself, so no secret appears in a
+    # child argv. runuser keeps these variables for the target process.
+    LABCLOUD_CONFIG="$CONFIG" "$RUNUSER" -u "$ADMIN_USER" -- \
         "$INSTALL_DIR/.venv/bin/python" -m labcloud.cli init-db
     chown -R "$ADMIN_USER:$ADMIN_USER" "$DATA_DIR"
     chmod -R g+rwX "$DATA_DIR"
 
     admin_exists() {
-        "$RUNUSER" -u "$ADMIN_USER" -- env LABCLOUD_CONFIG="$CONFIG" \
+        LABCLOUD_CONFIG="$CONFIG" "$RUNUSER" -u "$ADMIN_USER" -- \
             "$INSTALL_DIR/.venv/bin/python" - <<'PY'
 import sys
 
@@ -200,13 +218,12 @@ PY
     if admin_exists; then
         echo "admin user already exists; left unchanged"
     elif [ -n "${LABCLOUD_ADMIN_PASSWORD:-}" ]; then
-        "$RUNUSER" -u "$ADMIN_USER" -- env LABCLOUD_CONFIG="$CONFIG" \
-            LABCLOUD_ADMIN_PASSWORD="$LABCLOUD_ADMIN_PASSWORD" \
+        LABCLOUD_CONFIG="$CONFIG" LABCLOUD_ADMIN_PASSWORD="$LABCLOUD_ADMIN_PASSWORD" \
+            "$RUNUSER" -u "$ADMIN_USER" -- \
             "$INSTALL_DIR/.venv/bin/python" -m labcloud.cli seed-admin
     else
         echo "admin user not created: LABCLOUD_ADMIN_PASSWORD was not set"
-        echo "create it later with:"
-        echo "  sudo LABCLOUD_ADMIN_PASSWORD='...' $RUNUSER -u $ADMIN_USER -- env LABCLOUD_CONFIG=$CONFIG $INSTALL_DIR/.venv/bin/python -m labcloud.cli seed-admin"
+        echo "to seed it later, follow the Install section of README.md"
     fi
 )
 
@@ -219,19 +236,21 @@ systemctl enable libvirtd labcloud-provisioner labcloud-poller labcloud-web
 systemctl restart libvirtd
 systemctl restart labcloud-provisioner labcloud-poller labcloud-web
 
-sleep 2
+deadline=$((SECONDS + 30))
 for unit in libvirtd labcloud-provisioner labcloud-poller labcloud-web; do
-    if ! systemctl is-active --quiet "$unit"; then
-        fail "$unit is not active; inspect: journalctl -u $unit -n 50"
-    fi
+    while ! systemctl is-active --quiet "$unit"; do
+        if [ "$SECONDS" -ge "$deadline" ]; then
+            fail "$unit is not active after 30s; inspect: journalctl -u $unit -n 50"
+        fi
+        sleep 1
+    done
 done
 
 cat <<EOF
 
 LabCloud is running at http://127.0.0.1:8000
 Admin user: admin (seeded only when LABCLOUD_ADMIN_PASSWORD was set)
-To seed it later:
-  sudo LABCLOUD_ADMIN_PASSWORD='...' $RUNUSER -u $ADMIN_USER -- env LABCLOUD_CONFIG=$CONFIG $INSTALL_DIR/.venv/bin/python -m labcloud.cli seed-admin
+To seed it later, follow the Install section of README.md.
 
 Telegram alerts, in $CONFIG under [telegram]:
   bot_token = "<token from @BotFather>"
