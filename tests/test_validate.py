@@ -91,14 +91,14 @@ def test_machine_name_allows_reserved_user_names():
     assert validate_machine_name("admin") == "admin"
 
 
-@pytest.mark.parametrize("name", ["alice", "dev", "a" * 32])
+@pytest.mark.parametrize("name", ["alice", "dev", "admin", "a" * 32])
 def test_username_accepts(name):
     assert validate_username(name) == name
 
 
 @pytest.mark.parametrize(
     "name",
-    ["", "ab", "a" * 33, "Alice", "a_b", "admin", "root", "labcloud"],
+    ["", "ab", "a" * 33, "Alice", "a_b", "root", "labcloud"],
 )
 def test_username_rejects(name):
     with pytest.raises(ValueError):

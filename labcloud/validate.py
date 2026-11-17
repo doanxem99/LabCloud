@@ -7,7 +7,7 @@ RAM_RANGE = (512, 6144)
 DISK_RANGE = (8, 40)
 MAX_EXTRA_PORTS = 8
 PORT_RANGE = (1, 65535)
-RESERVED_USERNAMES = frozenset({"admin", "root", "labcloud"})
+RESERVED_USERNAMES = frozenset({"root", "labcloud"})
 
 
 @dataclass(frozen=True)
