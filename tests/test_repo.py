@@ -1,8 +1,10 @@
 import json
+import sqlite3
 
 import pytest
 
 from conftest import TEST_PUBKEY, make_machine
+from labcloud.db import connect
 from labcloud.repo import (
     DuplicateMachineName,
     Forbidden,
@@ -111,6 +113,17 @@ def test_failed_insert_leaves_no_machine_or_job(conn, user_id):
     assert _count(conn, "jobs") == 2
 
 
+def test_job_insert_failure_rolls_back_machine(conn, user_id):
+    conn.execute(
+        "CREATE TRIGGER boom BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'boom'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        make_machine(conn, user_id, "alpha")
+    assert _count(conn, "machines") == 0
+    assert _count(conn, "jobs") == 0
+    assert not conn.in_transaction
+
+
 def test_no_free_port(conn, user_id):
     for port in range(2201, 2300):
         conn.execute(
@@ -139,6 +152,18 @@ def test_request_delete_by_owner(conn, user_id):
     assert (job["kind"], job["state"], job["machine_id"]) == ("delete", "queued", machine_id)
     assert job["created_at"] == 50
     assert _row(conn, machine_id)["state"] == "deleting"
+
+
+def test_request_delete_rolls_back_state_on_job_failure(conn, user_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    conn.execute(
+        "CREATE TRIGGER boom BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'boom'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        request_delete(conn, machine_id, user_id, False, now=5)
+    assert _row(conn, machine_id)["state"] == "creating"
+    assert _count(conn, "jobs") == 1
+    assert not conn.in_transaction
 
 
 def test_request_delete_by_admin(conn, user_id, admin_id):
@@ -223,6 +248,21 @@ def test_claim_next_job_in_order(conn, user_id):
     second = claim_next_job(conn, now=200)
     assert (second["id"], second["started_at"]) == (job2, 200)
     assert claim_next_job(conn, now=300) is None
+
+
+def test_claim_next_job_is_atomic_across_connections(conn, settings, user_id):
+    make_machine(conn, user_id, "alpha")
+    other = connect(settings.db_path)
+    try:
+        mine = claim_next_job(conn, now=100)
+        theirs = claim_next_job(other, now=100)
+    finally:
+        other.close()
+    assert (mine is None) != (theirs is None)
+    claimed = mine or theirs
+    assert claimed["state"] == "running"
+    assert claimed["attempts"] == 1
+    assert _count(conn, "jobs") == 1
 
 
 def test_finish_job(conn, user_id):
