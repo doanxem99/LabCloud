@@ -349,8 +349,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _new_form_response(
                 request,
                 user,
-                f"You already have a machine named {name.strip()!r}."
-                " Choose another name.",
+                f"The name {name.strip()!r} is already used by one of your machines,"
+                " including deleted machines. Choose another name.",
                 values,
                 400,
             )
@@ -410,7 +410,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user: sqlite3.Row = Depends(login_required),
         conn: sqlite3.Connection = Depends(db_conn),
     ):
-        machine = _visible_machine(conn, machine_id, user)
+        machine = repo.get_machine(conn, machine_id)
+        if machine is None or (
+            user["role"] != "admin" and machine["owner_id"] != user["id"]
+        ):
+            raise HTTPException(status_code=404, detail="machine not found")
+        # Deleted rows stay visible here so the final poll renders a terminal
+        # fragment and stops instead of looping on a 404.
         return templates.TemplateResponse(
             request, "_status.html", {"user": user, "machine": machine}
         )

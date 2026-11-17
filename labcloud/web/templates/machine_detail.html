@@ -47,7 +47,7 @@
   {% endif %}
 </section>
 
-{% if machine["last_error"] %}
+{% if machine["last_error"] and machine["state"] != "failed" %}
 <section class="section">
   <h2>Last error</h2>
   <p class="callout callout-danger">{{ machine["last_error"] }}</p>

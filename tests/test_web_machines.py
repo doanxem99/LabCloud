@@ -1,5 +1,5 @@
 from conftest import TEST_PUBKEY, csrf, login
-from labcloud.repo import get_machine
+from labcloud.repo import get_machine, set_machine
 
 
 def _create(client, **overrides):
@@ -63,7 +63,7 @@ def test_create_rejects_bad_name_and_duplicate(client, seeded_user, conn):
 
     make_machine(conn, seeded_user, "taken")
     dup = _create(client, name="taken")
-    assert dup.status_code == 400 and "already have a machine" in dup.text
+    assert dup.status_code == 400 and "already used by one of your machines" in dup.text
 
 
 def test_create_requires_csrf(client, seeded_user):
@@ -118,6 +118,43 @@ def test_status_fragment_polls_while_creating(client, seeded_user, machine_id):
     r = client.get(f"/machines/{machine_id}/status")
     assert r.status_code == 200
     assert "hx-trigger=\"every 2s\"" in r.text and "creating" in r.text
+
+
+def test_status_fragment_shows_failure_reason(client, seeded_user, machine_id, conn):
+    set_machine(
+        conn,
+        machine_id,
+        "failed",
+        0,
+        last_error="cloud-init never reported ready: timeout after 120 s",
+    )
+    login(client, "admin")
+    r = client.get(f"/machines/{machine_id}/status")
+    assert r.status_code == 200
+    assert "cloud-init never reported ready: timeout after 120 s" in r.text
+    assert "hx-trigger" not in r.text
+
+
+def test_deleted_machine_status_is_terminal(client, seeded_user, machine_id, conn):
+    set_machine(conn, machine_id, "deleted", 0)
+    login(client, "admin")
+    assert client.get(f"/machines/{machine_id}").status_code == 404
+    r = client.get(f"/machines/{machine_id}/status")
+    assert r.status_code == 200
+    assert "deleted" in r.text
+    assert "hx-trigger" not in r.text
+
+
+def test_deleted_name_collision_explains_reserved_name(client, seeded_user, conn):
+    from conftest import make_machine
+
+    machine_id = make_machine(conn, seeded_user, "gone")[0]
+    set_machine(conn, machine_id, "deleted", 0)
+    login(client, "admin")
+    r = _create(client, name="gone")
+    assert r.status_code == 400
+    assert "already used by one of your machines" in r.text
+    assert "deleted" in r.text
 
 
 def test_admin_users_page_lists_counts(client, seeded_user, machine_id):

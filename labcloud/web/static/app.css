@@ -373,6 +373,12 @@ button:focus-visible {
   color: var(--muted);
 }
 
+.status-error {
+  flex-basis: 100%;
+  margin-top: 0.35rem;
+  color: #a40e26;
+}
+
 .meta {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
