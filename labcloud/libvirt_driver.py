@@ -69,6 +69,6 @@ class LibvirtDriver:
         try:
             return self._conn.lookupByUUIDString(spec.uuid)
         except self._libvirt.libvirtError as error:
-            if error.getCode() == self._libvirt.VIR_ERR_NO_DOMAIN:
+            if error.get_error_code() == self._libvirt.VIR_ERR_NO_DOMAIN:
                 return None
             raise
