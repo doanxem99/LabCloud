@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="crumbs"><a href="/machines">Machines</a> /
+      <a href="/machines/{{ machine['id'] }}">{{ machine["name"] }}</a></p>
+    <h1>{{ machine["name"] }} console</h1>
+  </div>
+  <a class="button button-secondary" href="/machines/{{ machine['id'] }}">Back to machine</a>
+</div>
+
+<section class="section">
+  <h2>noVNC console</h2>
+  <p class="hint">The noVNC viewer loads here once its static assets are installed.
+    Until then this page shows the websocket endpoint and the single-use token.</p>
+  <div id="console" class="console-placeholder" data-ws="{{ ws_path }}">
+    <p>Websocket path: <code>{{ ws_path }}</code></p>
+    <p>Token: <code>{{ token }}</code></p>
+  </div>
+  <p class="hint">The token expires after 60 seconds and works once. Reload this
+    page to get a new one.</p>
+</section>
+{% endblock %}

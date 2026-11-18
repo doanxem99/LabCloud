@@ -444,6 +444,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
         )
 
+    @app.get("/machines/{machine_id}/console")
+    def machine_console(
+        machine_id: int,
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        machine = _visible_machine(conn, machine_id, user)
+        if machine["state"] != "running":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Cannot open the console: the machine is"
+                    f" {machine['state']}, not running."
+                ),
+            )
+        if machine["vnc_port"] is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot open the console: no VNC port is assigned yet.",
+            )
+        token = repo.create_console_token(
+            conn,
+            machine_id=machine_id,
+            user_id=user["id"],
+            now=int(time.time()),
+        )
+        add_audit(conn, user["id"], "console_open", machine_id)
+        ws_path = f"/machines/{machine_id}/console/ws?token={token}"
+        return templates.TemplateResponse(
+            request,
+            "console.html",
+            {
+                "user": user,
+                "page_title": f"{machine['name']} console",
+                "machine": machine,
+                "token": token,
+                "ws_path": ws_path,
+            },
+        )
+
     @app.get("/machines/{machine_id}/status")
     def machine_status(
         machine_id: int,

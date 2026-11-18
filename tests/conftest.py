@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from labcloud.config import Settings
 from labcloud.db import connect, init_db
-from labcloud.repo import create_machine
+from labcloud.repo import create_machine, set_machine
 from labcloud.security import hash_password
 from labcloud.validate import SIZES
 from labcloud.web.app import create_app
@@ -183,3 +183,24 @@ def csrf(client):
 @pytest.fixture
 def machine_id(conn, user_id):
     return make_machine(conn, user_id, "m1")[0]
+
+
+@pytest.fixture
+def running_machine(conn, seeded_user):
+    machine_id = make_machine(conn, seeded_user, "console-1")[0]
+    set_machine(conn, machine_id, "running", 0, vnc_port=5907)
+    return machine_id
+
+
+@pytest.fixture
+def stopped_machine(conn, seeded_user):
+    machine_id = make_machine(conn, seeded_user, "console-2")[0]
+    set_machine(conn, machine_id, "stopped", 0, vnc_port=5908)
+    return machine_id
+
+
+@pytest.fixture
+def machine_without_vnc(conn, seeded_user):
+    machine_id = make_machine(conn, seeded_user, "console-3")[0]
+    set_machine(conn, machine_id, "running", 0, vnc_port=None)
+    return machine_id
