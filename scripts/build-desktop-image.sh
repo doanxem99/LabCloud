@@ -215,6 +215,9 @@ pgrep -u admin -f xfce4-session >/dev/null \
 systemctl is-active --quiet lightdm
 
 # Golden image hygiene: next boot must rerun cloud-init with a fresh identity.
+# The build seed's ready marker must not ship: each machine writes its own only
+# after its cloud-init finishes.
+rm -f /var/lib/labcloud/ready
 rm -f /home/admin/.ssh/authorized_keys
 cloud-init clean --logs --seed
 rm -f /etc/ssh/ssh_host_*
