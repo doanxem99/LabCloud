@@ -189,6 +189,11 @@ if [ ! -x "$INSTALL_DIR/.venv/bin/python" ]; then
 fi
 "$INSTALL_DIR/.venv/bin/pip" install --quiet --disable-pip-version-check -e "$INSTALL_DIR"
 
+# The console needs the vendored noVNC viewer; a missing asset means the package
+# data did not come along with the source copy.
+[ -f "$INSTALL_DIR/labcloud/web/static/novnc/core/rfb.js" ] \
+    || fail "noVNC assets are missing from $INSTALL_DIR/labcloud/web/static"
+
 chgrp -R "$ADMIN_USER" "$INSTALL_DIR"
 chmod -R g+rX "$INSTALL_DIR"
 
