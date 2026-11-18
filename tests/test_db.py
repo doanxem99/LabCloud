@@ -9,28 +9,89 @@ from labcloud.db import connect, init_db
 from labcloud.log import JsonFormatter, configure_logging
 
 
+PHASE1_MACHINES = """
+CREATE TABLE machines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (
+        state IN ('creating', 'running', 'stopped', 'failed', 'deleting', 'deleted')
+    ),
+    vcpu INTEGER NOT NULL,
+    ram_mb INTEGER NOT NULL,
+    disk_gb INTEGER NOT NULL,
+    ssh_port INTEGER UNIQUE,
+    ssh_user TEXT NOT NULL,
+    pubkey TEXT NOT NULL,
+    pubkey_fingerprint TEXT,
+    extra_ports TEXT NOT NULL DEFAULT '[]',
+    domain_uuid TEXT,
+    volume_path TEXT,
+    seed_path TEXT,
+    autostart INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    last_error TEXT,
+    UNIQUE (owner_id, name)
+)
+"""
+
+
+def columns(conn, table):
+    return {r["name"]: r for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def indexes(conn, table):
+    return {r["name"] for r in conn.execute(f"PRAGMA index_list({table})")}
+
+
+def insert_machine(conn, owner_id, name):
+    conn.execute(
+        "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, ssh_user,"
+        " pubkey, created_at) VALUES (?, ?, 'running', 1, 512, 5, 'dev', 'k', 0)",
+        (owner_id, name),
+    )
+
+
 def test_init_db_creates_all_tables(tmp_path):
     conn = connect(tmp_path / "t.db")
     init_db(conn)
     names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"users", "machines", "jobs", "alerts", "audit"} <= names
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    cols = columns(conn, "machines")
+    assert cols["image"]["dflt_value"] == "'base'"
+    assert "vnc_port" in cols
+    assert "idx_console_tokens_expires" in indexes(conn, "console_tokens")
+
+
+def test_machine_image_defaults_to_base(conn, user_id):
+    insert_machine(conn, user_id, "fresh")
+    row = conn.execute("SELECT image FROM machines WHERE name = 'fresh'").fetchone()
+    assert row["image"] == "base"
 
 
 def test_migration_adds_console_columns(tmp_path):
     conn = connect(tmp_path / "old.db")
-    conn.execute("CREATE TABLE machines (id INTEGER PRIMARY KEY, owner_id INTEGER, name TEXT)")
-    conn.execute("INSERT INTO machines (id, owner_id, name) VALUES (1, 1, 'old')")
+    conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+    conn.execute(PHASE1_MACHINES)
+    conn.execute("INSERT INTO users (id) VALUES (1)")
+    insert_machine(conn, 1, "old")
     init_db(conn)
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(machines)")}
-    assert {"image", "vnc_port"} <= cols
-    old = conn.execute("SELECT image, vnc_port FROM machines WHERE id = 1").fetchone()
+    cols = columns(conn, "machines")
+    assert {"image", "vnc_port"} <= cols.keys()
+    old = conn.execute("SELECT image, vnc_port FROM machines WHERE name = 'old'").fetchone()
     assert (old["image"], old["vnc_port"]) == ("base", None)
     assert conn.execute("PRAGMA table_info(console_tokens)").fetchall()
     assert conn.execute("PRAGMA table_info(app_meta)").fetchall()
+    assert "idx_console_tokens_expires" in indexes(conn, "console_tokens")
+    insert_machine(conn, 1, "after-upgrade")
+    row = conn.execute(
+        "SELECT image, vnc_port FROM machines WHERE name = 'after-upgrade'"
+    ).fetchone()
+    assert (row["image"], row["vnc_port"]) == ("base", None)
     init_db(conn)
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(machines)")}
-    assert {"image", "vnc_port"} <= cols
+    assert {"image", "vnc_port"} <= columns(conn, "machines").keys()
 
 
 def test_desktop_base_default(tmp_path):
