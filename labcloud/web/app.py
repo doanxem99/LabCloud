@@ -11,13 +11,14 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from labcloud import repo
 from labcloud.config import Settings, load_settings
+from labcloud.console import bridge
 from labcloud.db import connect
 from labcloud.keys import normalize_pubkey
 from labcloud.log import configure_logging
@@ -484,6 +485,51 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "ws_path": ws_path,
             },
         )
+
+    @app.websocket("/machines/{machine_id}/console/ws")
+    async def machine_console_ws(websocket: WebSocket, machine_id: int):
+        # The HTTP session middleware skips websocket scopes, so read the cookie here.
+        data = decode_session(
+            settings.session_secret, websocket.cookies.get(COOKIE_NAME, "")
+        )
+        conn = connect(settings.db_path)
+        port: int | None = None
+        try:
+            user = get_user(conn, data["uid"]) if data is not None else None
+            if user is None:
+                await websocket.close(code=4401)
+                return
+            machine = repo.get_machine(conn, machine_id)
+            if machine is None or machine["state"] == "deleted":
+                await websocket.close(code=4404)
+                return
+            if user["role"] != "admin" and machine["owner_id"] != user["id"]:
+                await websocket.close(code=4401)
+                return
+            token = websocket.query_params.get("token", "")
+            if not repo.consume_console_token(
+                conn, token, machine_id, user["id"], int(time.time())
+            ):
+                await websocket.close(code=4401)
+                return
+            if machine["state"] != "running":
+                await websocket.close(code=4409)
+                return
+            port = machine["vnc_port"]
+            if port is None:
+                await websocket.close(code=1011)
+                return
+        finally:
+            conn.close()
+
+        await websocket.accept(subprotocol="binary")
+        try:
+            await bridge(websocket, "127.0.0.1", port)
+        except OSError:
+            log.warning(
+                "vnc bridge failed", extra={"fields": {"machine_id": machine_id}}
+            )
+            await websocket.close(code=1011)
 
     @app.get("/machines/{machine_id}/status")
     def machine_status(
