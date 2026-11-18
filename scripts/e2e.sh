@@ -323,20 +323,15 @@ PY
     note "console page, noVNC assets and websocket"
 }
 
-wait_for_desktop_frame() {
-    # Screenshots start on the black text console; wait until enough pixels are
-    # lit to prove lightdm painted the desktop.
-    local deadline
-    deadline=$(( $(date +%s) + DESKTOP_SHOT_MAX_S ))
-    while :; do
-        if virsh -c qemu:///system screenshot "$UUID" "$TMP_DIR/desktop.png" \
-            >/dev/null 2>&1 \
-            && "$PYTHON" - "$TMP_DIR/desktop.png" <<'PY'
+frame_lit_share() {
+    # $1 png path, $2 minimum lit share as a fraction. Prints the share and
+    # fails when the frame has that share or less, so 0 means "not black".
+    "$PYTHON" - "$1" "$2" <<'PY'
 import struct
 import sys
 import zlib
 
-path = sys.argv[1]
+path, minimum = sys.argv[1], float(sys.argv[2])
 with open(path, "rb") as shot:
     data = shot.read()
 if not data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -411,10 +406,34 @@ for y in range(height):
             lit += 1
 
 share = lit / total
-print(f"desktop frame: {share:.1%} of pixels are lit")
-if share < 0.05:
+print(f"frame {path}: {share:.1%} of pixels are lit")
+if share <= minimum:
     raise SystemExit(1)
 PY
+}
+
+headless_frame_check() {
+    # A running domain must paint something at all: the RFB greeting alone does
+    # not prove the guest reached its console.
+    UUID=$(db 'SELECT domain_uuid FROM machines WHERE id = ?' "$MACHINE_ID")
+    [ "$UUID" != NULL ] || fail "machine has no domain uuid"
+    virsh -c qemu:///system screenshot "$UUID" "$TMP_DIR/headless.png" >/dev/null \
+        || fail "virsh screenshot failed for machine $MACHINE_ID"
+    frame_lit_share "$TMP_DIR/headless.png" 0 \
+        || fail "the console frame is uniformly black"
+    note "console frame is painted"
+}
+
+wait_for_desktop_frame() {
+    # Screenshots start on the black text console; wait until enough pixels are
+    # lit to prove lightdm painted the desktop.
+    # shortcut: 5% lit bar is not a lightdm probe, upgrade if the wallpaper goes dark
+    local deadline
+    deadline=$(( $(date +%s) + DESKTOP_SHOT_MAX_S ))
+    while :; do
+        if virsh -c qemu:///system screenshot "$UUID" "$TMP_DIR/desktop.png" \
+            >/dev/null 2>&1 \
+            && frame_lit_share "$TMP_DIR/desktop.png" 0.05
         then
             return 0
         fi
@@ -453,6 +472,7 @@ PORT=$(grep -oP -- '-p \K[0-9]+' "$TMP_DIR/detail.html" | head -n1 || true)
 [ -n "$PORT" ] || fail "detail page shows no SSH port"
 
 console_check "$MACHINE_ID"
+headless_frame_check
 
 SSH_OPTS=(-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
     -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10)
@@ -538,6 +558,13 @@ if [ "$(db 'SELECT value FROM app_meta WHERE key = ?' desktop_image_ready)" = 1 
     note "desktop console painted the XFCE session"
     delete_machine
 else
+    desktop_image=$("$PYTHON" -c \
+        'from labcloud.config import load_settings; print(load_settings().desktop_base)' \
+        2>/dev/null || true)
+    if [ -n "$desktop_image" ] && [ -f "$desktop_image" ]; then
+        echo "warning: $desktop_image exists but desktop_image_ready is 0;" \
+            "the provisioner has not reconciled it yet" >&2
+    fi
     echo "skip: the desktop image is not ready (desktop_image_ready is not 1)"
 fi
 
