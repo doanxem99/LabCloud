@@ -12,6 +12,8 @@ from conftest import login, make_machine
 from labcloud import repo
 from labcloud.console import TOKEN_SUBPROTOCOL, bridge
 from labcloud.repo import set_machine
+from labcloud.security import encode_session
+from labcloud.web.app import create_app
 
 
 class FakeWS:
@@ -243,3 +245,48 @@ def test_bridge_runtime_error_exits_cleanly(
         ws_url(machine_id), subprotocols=["binary", token_protocol(token)]
     ):
         pass
+
+
+def test_client_disconnect_gets_no_extra_close(settings, conn, normal_user, echo_port):
+    """TestClient tolerates a close after disconnect; uvicorn raises, so drive ASGI."""
+    machine_id = console_machine(conn, normal_user, echo_port)
+    token = mint(conn, machine_id, normal_user)
+    session = encode_session(settings.session_secret, normal_user, "csrf")
+    scope = {
+        "type": "websocket",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "scheme": "ws",
+        "path": ws_url(machine_id),
+        "raw_path": ws_url(machine_id).encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"cookie", f"labcloud_session={session}".encode()),
+            (b"sec-websocket-protocol", token_protocol(token).encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+        "subprotocols": ["binary", token_protocol(token)],
+        "state": {},
+    }
+    messages = [
+        {"type": "websocket.connect"},
+        {"type": "websocket.disconnect", "code": 1000},
+    ]
+    sent = []
+
+    async def receive():
+        if messages:
+            return messages.pop(0)
+        return {"type": "websocket.disconnect", "code": 1000}
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(create_app(settings)(scope, receive, send))
+
+    assert sent[0]["type"] == "websocket.accept"
+    assert sent[0]["subprotocol"] == "binary"
+    assert [m for m in sent if m["type"] == "websocket.close"] == []
+

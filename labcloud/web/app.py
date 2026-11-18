@@ -15,6 +15,7 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.websockets import WebSocketState
 
 from labcloud import repo
 from labcloud.config import Settings, load_settings
@@ -545,7 +546,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "vnc bridge stopped", extra={"fields": {"machine_id": machine_id}}
             )
             return
-        await websocket.close(code=1000)
+        # The peer already sent websocket.disconnect on a normal close; a second
+        # close frame makes uvicorn raise "Unexpected ASGI message".
+        if websocket.client_state == WebSocketState.CONNECTED:
+            await websocket.close(code=1000)
 
     @app.get("/machines/{machine_id}/status")
     def machine_status(
