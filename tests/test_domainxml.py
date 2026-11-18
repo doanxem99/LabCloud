@@ -39,6 +39,8 @@ def test_domain_xml_has_size_disk_and_forwarded_ssh(tmp_path):
     assert "type='user'" in xml
     assert "start='2201'" in xml and "to='22'" in xml
     assert "virtio" in xml
+    assert "<cpu mode='host-passthrough' check='none'/>" in xml
+    assert "<graphics type='vnc' listen='127.0.0.1' autoport='yes'/>" in xml
 
 
 def test_domain_name_is_uuid_based_and_title_keeps_human_name(tmp_path):

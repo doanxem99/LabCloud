@@ -44,6 +44,8 @@ def test_user_data_owner_account_and_ssh_policy():
     assert "  - name: \"alice\"" in ud
     assert "sudo: ALL=(ALL) NOPASSWD:ALL" in ud
     assert "groups: [sudo, systemd-journal]" in ud
+    assert "  - labcloud-users" in ud
+    assert 'primary_group: "labcloud-users"' in ud
     assert "lock_passwd: true" in ud
     assert "ssh_pwauth: false" in ud
     assert "disable_root: true" in ud

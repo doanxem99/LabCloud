@@ -5,7 +5,7 @@ from pathlib import Path
 
 from labcloud.config import load_settings
 from labcloud.db import connect, init_db
-from labcloud.log import JsonFormatter
+from labcloud.log import JsonFormatter, configure_logging
 
 
 def test_init_db_creates_all_tables(tmp_path):
@@ -40,6 +40,12 @@ def test_json_log_line_includes_traceback_for_exception():
     payload = json.loads(JsonFormatter("provisioner").format(record))
     assert payload["component"] == "provisioner" and payload["message"] == "job failed"
     assert "ValueError: boom" in payload["traceback"]
+
+
+def test_configure_logging_silences_httpx_request_urls():
+    configure_logging("test")
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
 
 
 def test_jobs_accept_cancelled_state(conn, machine_id):
