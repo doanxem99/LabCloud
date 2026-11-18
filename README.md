@@ -96,6 +96,50 @@ systemctl status labcloud-web labcloud-provisioner labcloud-poller libvirtd
 journalctl -u labcloud-web -u labcloud-provisioner -u labcloud-poller -f
 ```
 
+## Desktop image (one-time build)
+
+The **Desktop** size boots to XFCE and is served through the browser console. It
+needs one extra image built from the pinned base. The installer never builds it;
+when the file is missing, the installer only prints the command.
+
+Prerequisites: a finished install, about 8 GB of free disk and a fast network
+(the guest downloads the XFCE packages on first boot), and your normal user in
+the `libvirt` group:
+
+```bash
+id -nG | grep -qw libvirt || sudo usermod -aG libvirt "$USER"
+```
+
+Log out and back in after adding the group, then run as your normal user. Do not
+use `sudo`; the images directory is group-writable for exactly this reason:
+
+```bash
+bash scripts/build-desktop-image.sh
+```
+
+The script boots a temporary domain `labcloud-desktop-build` (2 vCPU, 4 GB RAM,
+20 GB disk, host port 2299), installs `xfce4`, `xfce4-terminal`, `lightdm` and
+`dbus-x11`, configures lightdm to autologin as `admin`, verifies that an XFCE
+session starts, shuts the guest down and converts the overlay into a standalone
+qcow2 at `/var/lib/libvirt/images/labcloud/noble-desktop.qcow2`. It prints the
+path and size when done. Expect 10-20 minutes and about 4 GB of disk for the
+image; the 20 GB guest disk is sparse.
+
+The script is idempotent. An existing image is printed and left alone; delete it
+to rebuild. A failed run removes the temporary domain, overlay and seed ISO and
+exits non-zero.
+
+The Desktop size appears in the web UI only after the provisioner's next
+reconcile cycle, which records `desktop_image_ready=1` when the file exists
+(at most a minute, or `sudo systemctl restart labcloud-provisioner`).
+
+Autologin is console-only. SSH on the forwarded port stays key-only, and the
+guest SSH user is still your LabCloud username, not `admin`.
+
+Paths can be overridden with `LABCLOUD_IMAGES_DIR`, `LABCLOUD_BASE_IMAGE` and
+`LABCLOUD_DESKTOP_IMAGE`; the last one must match `[images] desktop` in
+`/etc/labcloud/config.toml` if you changed it.
+
 ## Log in and create a machine
 
 Open <http://127.0.0.1:8000> and log in as `admin` with the password you passed
@@ -173,6 +217,7 @@ path = "/var/lib/labcloud/labcloud.db"
 [images]
 dir = "/var/lib/libvirt/images/labcloud"
 base = "/var/lib/libvirt/images/labcloud/noble-server-cloudimg-amd64.img"
+desktop = "/var/lib/libvirt/images/labcloud/noble-desktop.qcow2"
 
 [ssh]
 management_key = "/etc/labcloud/ssh/management_ed25519"

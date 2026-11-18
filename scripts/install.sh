@@ -247,6 +247,17 @@ for unit in libvirtd labcloud-provisioner labcloud-poller labcloud-web; do
     done
 done
 
+if [ ! -f "$IMAGES_DIR/noble-desktop.qcow2" ]; then
+    cat <<'EOF'
+
+The Desktop size is not available yet: its image is not built. Build it once
+as your normal user (member of the libvirt group), without sudo:
+
+  bash scripts/build-desktop-image.sh
+
+EOF
+fi
+
 cat <<EOF
 
 LabCloud is running at http://127.0.0.1:8000
