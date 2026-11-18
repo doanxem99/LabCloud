@@ -35,6 +35,9 @@ def spec_from_row(row: sqlite3.Row, settings: Settings) -> MachineSpec:
         ssh_port=row["ssh_port"],
         overlay_path=settings.images_dir / f"{domain_uuid}.qcow2",
         seed_path=settings.images_dir / f"{domain_uuid}-seed.iso",
+        base_image=(
+            settings.desktop_base if row["image"] == "desktop" else settings.base_image
+        ),
     )
 
 
@@ -279,7 +282,9 @@ class Provisioner:
             log.exception("compensation failed for job %s", job["id"])
 
     def _create(self, job: sqlite3.Row, row: sqlite3.Row, spec: MachineSpec) -> None:
-        create_overlay(self.settings.base_image, spec.overlay_path, spec.disk_gb)
+        if row["image"] == "desktop" and not spec.base_image.exists():
+            raise FileNotFoundError(f"desktop image not found: {spec.base_image}")
+        create_overlay(spec.base_image, spec.overlay_path, spec.disk_gb)
         user_data = render_user_data(
             hostname=row["name"],
             ssh_user=row["ssh_user"],

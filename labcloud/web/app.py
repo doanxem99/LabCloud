@@ -108,17 +108,19 @@ def _visible_machine(
 def _new_form_response(
     request: Request,
     user: sqlite3.Row,
+    conn: sqlite3.Connection,
     error: str | None = None,
     values: dict[str, str] | None = None,
     status_code: int = 200,
 ):
+    desktop_ready = repo.get_meta(conn, "desktop_image_ready") == "1"
     return templates.TemplateResponse(
         request,
         "machine_new.html",
         {
             "user": user,
             "page_title": "New machine",
-            "sizes": size_options(),
+            "sizes": size_options(desktop_ready),
             "values": values or _form_values(),
             "error": error,
         },
@@ -296,8 +298,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.get("/machines/new")
-    def machine_new(request: Request, user: sqlite3.Row = Depends(login_required)):
-        return _new_form_response(request, user)
+    def machine_new(
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        return _new_form_response(request, user, conn)
 
     @app.post("/machines")
     def machine_create(
@@ -327,6 +333,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             clean_name = validate_machine_name(name)
             port_list = parse_ports(ports)
+            image = "base"
             if dev_mode:
                 machine_size = validate_dev(
                     _whole_number(vcpu, "vCPU count"),
@@ -335,7 +342,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     port_list,
                 )
             else:
-                machine_size = resolve_size(size or "small")
+                size = size or "small"
+                machine_size = resolve_size(size)
+                image = "desktop" if size == "desktop" else "base"
             key_line, fingerprint = normalize_pubkey(pubkey.strip())
             machine_id, _job_id = repo.create_machine(
                 conn,
@@ -347,6 +356,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ports=port_list,
                 ssh_user=user["username"],
                 now=int(time.time()),
+                image=image,
                 bypass_user_limit=user["role"] == "admin",
                 limits=repo.Limits(
                     per_user_limit=settings.per_user_limit,
@@ -359,6 +369,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _new_form_response(
                 request,
                 user,
+                conn,
                 f"{exc}. Adjust the value and try again.",
                 values,
                 400,
@@ -367,6 +378,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _new_form_response(
                 request,
                 user,
+                conn,
                 "Quota reached: this machine would exceed the per-user machine limit"
                 " or the host RAM budget. Delete a machine, then try again.",
                 values,
@@ -376,6 +388,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _new_form_response(
                 request,
                 user,
+                conn,
                 f"The name {name.strip()!r} is already used by one of your machines,"
                 " including deleted machines. Choose another name.",
                 values,
@@ -385,6 +398,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _new_form_response(
                 request,
                 user,
+                conn,
                 "No SSH port is free. Delete a machine to release a port, then try again.",
                 values,
                 400,

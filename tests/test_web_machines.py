@@ -1,5 +1,5 @@
 from conftest import TEST_PUBKEY, csrf, login
-from labcloud.repo import get_machine, set_machine
+from labcloud.repo import get_machine, set_machine, set_meta
 
 
 def _create(client, **overrides):
@@ -72,6 +72,24 @@ def test_create_requires_csrf(client, seeded_user):
         "/machines", data={"name": "lab-01", "size": "small", "pubkey": TEST_PUBKEY}
     )
     assert r.status_code == 400
+
+
+def test_new_form_hides_desktop_until_image_ready(client, seeded_user, conn):
+    login(client, "admin")
+    assert "Desktop" not in client.get("/machines/new").text
+    set_meta(conn, "desktop_image_ready", "1")
+    assert "Desktop" in client.get("/machines/new").text
+
+
+def test_desktop_create_stores_image(client, seeded_user, conn):
+    set_meta(conn, "desktop_image_ready", "1")
+    login(client, "admin")
+    r = _create(client, size="desktop")
+    assert r.status_code == 303
+    machine_id = int(r.headers["location"].rsplit("/", 1)[1])
+    machine = get_machine(conn, machine_id)
+    assert machine["image"] == "desktop"
+    assert (machine["ram_mb"], machine["disk_gb"]) == (4096, 20)
 
 
 def test_delete_requires_csrf_and_queues_job(client, seeded_user, machine_id, conn):

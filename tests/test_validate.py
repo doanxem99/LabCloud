@@ -5,6 +5,7 @@ from labcloud.validate import (
     MachineSize,
     parse_ports,
     resolve_size,
+    size_options,
     validate_dev,
     validate_machine_name,
     validate_username,
@@ -16,7 +17,23 @@ def test_sizes_match_global_constraints():
         "small": MachineSize(1, 1024, 10),
         "medium": MachineSize(2, 2048, 20),
         "large": MachineSize(4, 4096, 40),
+        "desktop": MachineSize(2, 4096, 20),
     }
+
+
+def test_desktop_size_values():
+    assert (
+        SIZES["desktop"].vcpu,
+        SIZES["desktop"].ram_mb,
+        SIZES["desktop"].disk_gb,
+    ) == (2, 4096, 20)
+    assert resolve_size("desktop") == SIZES["desktop"]
+
+
+def test_size_options_hide_desktop_when_missing():
+    assert "desktop" not in size_options(False)
+    assert "desktop" in size_options(True)
+    assert "desktop" not in size_options()
 
 
 def test_resolve_size_known_name():

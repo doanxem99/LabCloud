@@ -15,6 +15,7 @@ def _spec(tmp_path, uuid: str, name: str) -> MachineSpec:
         ssh_port=2201,
         overlay_path=tmp_path / "v.qcow2",
         seed_path=tmp_path / "s.iso",
+        base_image=tmp_path / "base.qcow2",
     )
 
 
@@ -28,6 +29,7 @@ def make_spec(tmp_path):
         ssh_port=2201,
         overlay_path=tmp_path / "v.qcow2",
         seed_path=tmp_path / "s.iso",
+        base_image=tmp_path / "base.qcow2",
     )
 
 

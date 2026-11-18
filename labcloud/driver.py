@@ -13,6 +13,7 @@ class MachineSpec:
     ssh_port: int
     overlay_path: Path
     seed_path: Path
+    base_image: Path
 
 
 class ProvisionerDriver(Protocol):

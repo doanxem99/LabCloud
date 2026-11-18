@@ -1,4 +1,5 @@
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -82,6 +83,32 @@ def test_spec_from_row_builds_paths(conn, settings, user_id, fake_storage):
     assert spec.ssh_port == 2201
     assert spec.overlay_path == settings.images_dir / f"{row['domain_uuid']}.qcow2"
     assert spec.seed_path == settings.images_dir / f"{row['domain_uuid']}-seed.iso"
+
+
+def test_spec_from_row_uses_desktop_base(conn, settings, user_id, fake_storage):
+    mid, _ = make_machine(conn, user_id, "web-1", image="desktop")
+    spec = spec_from_row(get_machine(conn, mid), settings)
+    assert spec.base_image == settings.desktop_base
+    assert spec.overlay_path != settings.base_image
+
+
+def test_spec_from_row_uses_base_image_by_default(conn, settings, user_id, fake_storage):
+    mid, _ = make_machine(conn, user_id, "web-1")
+    spec = spec_from_row(get_machine(conn, mid), settings)
+    assert spec.base_image == settings.base_image
+
+
+def test_missing_desktop_image_fails_cleanly(conn, settings, user_id, fake_storage):
+    settings.desktop_base = Path("/nonexistent/desk.qcow2")
+    mid, job_id = make_machine(conn, user_id, "desk-1", image="desktop")
+    driver = FakeDriver()
+    Provisioner(conn, driver, settings, wait_ready=lambda **kw: True).run_once()
+    row = get_machine(conn, mid)
+    assert row["state"] == "failed"
+    assert "desktop image not found" in row["last_error"]
+    assert str(settings.desktop_base) in row["last_error"]
+    assert driver.created == []
+    assert _job(conn, job_id)["state"] == "failed"
 
 
 def test_create_authorizes_management_key(conn, settings, user_id, fake_storage):
