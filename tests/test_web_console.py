@@ -23,6 +23,27 @@ def test_missing_vnc_port_is_409(client, seeded_user, machine_without_vnc):
     assert client.get(f"/machines/{machine_without_vnc}/console").status_code == 409
 
 
+def test_detail_has_console_button(client, seeded_user, running_machine):
+    login(client, "admin")
+    html = client.get(f"/machines/{running_machine}").text
+    assert "Open console" in html
+    assert f'href="/machines/{running_machine}/console"' in html
+    assert "<button type=\"button\" disabled>" not in html
+
+
+def test_detail_disables_console_with_reason(client, seeded_user, stopped_machine, machine_without_vnc):
+    login(client, "admin")
+    stopped = client.get(f"/machines/{stopped_machine}").text
+    assert "<button type=\"button\" disabled>Open console</button>" in stopped
+    assert "Console needs a running machine" in stopped
+    assert f'href="/machines/{stopped_machine}/console"' not in stopped
+
+    no_vnc = client.get(f"/machines/{machine_without_vnc}").text
+    assert "<button type=\"button\" disabled>Open console</button>" in no_vnc
+    assert "Console needs a VNC port" in no_vnc
+    assert "needs a running machine" not in no_vnc
+
+
 def test_console_page_points_at_websocket(client, seeded_user, running_machine):
     login(client, "admin")
     html = client.get(f"/machines/{running_machine}/console").text

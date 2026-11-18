@@ -346,6 +346,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else:
                 size = size or "small"
                 machine_size = resolve_size(size)
+                if size == "desktop" and repo.get_meta(conn, "desktop_image_ready") != "1":
+                    raise ValueError("desktop size is not available")
                 image = "desktop" if size == "desktop" else "base"
             key_line, fingerprint = normalize_pubkey(pubkey.strip())
             machine_id, _job_id = repo.create_machine(

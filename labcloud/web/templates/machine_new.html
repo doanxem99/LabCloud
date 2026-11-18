@@ -30,7 +30,7 @@
         <input type="radio" name="size" value="{{ key }}"
                {% if values.size == key %}checked{% endif %}>
         <span class="size-name">{{ key|capitalize }}</span>
-        <span class="size-spec">{{ spec.vcpu }} vCPU / {{ spec.ram_mb // 1024 }} GB RAM / {{ spec.disk_gb }} GB disk</span>
+        <span class="size-spec">{{ spec.vcpu }} vCPU / {{ spec.ram_mb // 1024 }} GB RAM / {{ spec.disk_gb }} GB disk{% if key == "desktop" %}<br>Boots to an XFCE desktop; console opens in the browser.{% endif %}</span>
       </label>
       {% endfor %}
     </div>

@@ -78,7 +78,9 @@ def test_new_form_hides_desktop_until_image_ready(client, seeded_user, conn):
     login(client, "admin")
     assert "Desktop" not in client.get("/machines/new").text
     set_meta(conn, "desktop_image_ready", "1")
-    assert "Desktop" in client.get("/machines/new").text
+    page = client.get("/machines/new").text
+    assert "Desktop" in page
+    assert "Boots to an XFCE desktop; console opens in the browser." in page
 
 
 def test_desktop_create_stores_image(client, seeded_user, conn):
@@ -90,6 +92,14 @@ def test_desktop_create_stores_image(client, seeded_user, conn):
     machine = get_machine(conn, machine_id)
     assert machine["image"] == "desktop"
     assert (machine["ram_mb"], machine["disk_gb"]) == (4096, 20)
+
+
+def test_desktop_create_rejected_when_image_not_ready(client, seeded_user, conn):
+    login(client, "admin")
+    r = _create(client, size="desktop")
+    assert r.status_code == 400
+    assert "desktop size is not available" in r.text
+    assert conn.execute("SELECT COUNT(*) FROM machines").fetchone()[0] == 0
 
 
 def test_delete_requires_csrf_and_queues_job(client, seeded_user, machine_id, conn):
