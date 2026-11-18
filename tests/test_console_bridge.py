@@ -247,6 +247,70 @@ def test_bridge_runtime_error_exits_cleanly(
         pass
 
 
+def test_oserror_while_connected_closes_1011(
+    client, conn, normal_user, echo_port, monkeypatch
+):
+    async def boom(*args, **kwargs):
+        raise OSError("VNC socket is gone")
+
+    monkeypatch.setattr("labcloud.web.app.bridge", boom)
+    machine_id = console_machine(conn, normal_user, echo_port)
+    login(client, "alice")
+    token = mint(conn, machine_id, normal_user)
+    assert_close(client, machine_id, ["binary", token_protocol(token)], 1011)
+
+
+def test_oserror_after_client_disconnect_sends_no_close(
+    settings, conn, normal_user, echo_port, monkeypatch
+):
+    """The bridge can fail after the peer left; a second close frame is invalid."""
+    machine_id = console_machine(conn, normal_user, echo_port)
+    token = mint(conn, machine_id, normal_user)
+
+    async def bridge_then_disconnect(websocket, host, port):
+        await websocket.receive()
+        raise OSError("VNC socket is gone")
+
+    monkeypatch.setattr("labcloud.web.app.bridge", bridge_then_disconnect)
+    session = encode_session(settings.session_secret, normal_user, "csrf")
+    scope = {
+        "type": "websocket",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "scheme": "ws",
+        "path": ws_url(machine_id),
+        "raw_path": ws_url(machine_id).encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"cookie", f"labcloud_session={session}".encode()),
+            (b"sec-websocket-protocol", token_protocol(token).encode()),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("testserver", 80),
+        "subprotocols": ["binary", token_protocol(token)],
+        "state": {},
+    }
+    messages = [
+        {"type": "websocket.connect"},
+        {"type": "websocket.disconnect", "code": 1000},
+    ]
+    sent = []
+
+    async def receive():
+        if messages:
+            return messages.pop(0)
+        return {"type": "websocket.disconnect", "code": 1000}
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(create_app(settings)(scope, receive, send))
+
+    assert sent[0]["type"] == "websocket.accept"
+    assert [m for m in sent if m["type"] == "websocket.close"] == []
+
+
 def test_client_disconnect_gets_no_extra_close(settings, conn, normal_user, echo_port):
     """TestClient tolerates a close after disconnect; uvicorn raises, so drive ASGI."""
     machine_id = console_machine(conn, normal_user, echo_port)

@@ -103,8 +103,8 @@ needs one extra image built from the pinned base. The installer never builds it;
 when the file is missing, the installer only prints the command.
 
 Prerequisites: a finished install, about 8 GB of free disk and a fast network
-(the guest downloads the XFCE packages on first boot), and your normal user in
-the `libvirt` group:
+(the XFCE packages are downloaded while the one-time image build runs), and your
+normal user in the `libvirt` group:
 
 ```bash
 id -nG | grep -qw libvirt || sudo usermod -aG libvirt "$USER"

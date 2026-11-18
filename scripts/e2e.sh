@@ -555,7 +555,11 @@ if [ "$(db 'SELECT value FROM app_meta WHERE key = ?' desktop_image_ready)" = 1 
     console_check "$MACHINE_ID"
     UUID=$(db 'SELECT domain_uuid FROM machines WHERE id = ?' "$MACHINE_ID")
     wait_for_desktop_frame
-    note "desktop console painted the XFCE session"
+    PORT=$(grep -oP -- '-p \K[0-9]+' "$TMP_DIR/detail.html" | head -n1 || true)
+    [ -n "$PORT" ] || fail "desktop detail page shows no SSH port"
+    guest 'sudo -n pgrep -u admin -f xfce4-session' >/dev/null \
+        || fail "no xfce4-session for admin after the desktop frame check"
+    note "desktop console painted the XFCE session and autologin started it"
     delete_machine
 else
     desktop_image=$("$PYTHON" -c \

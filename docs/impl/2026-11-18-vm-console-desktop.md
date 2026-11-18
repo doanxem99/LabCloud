@@ -24,8 +24,8 @@ Spec: `docs/superpowers/specs/2026-11-18-vm-console-desktop-design.md`
 
 - `.venv/bin/pytest -q` all pass.
 - `bash -n` install/build/e2e, `systemd-analyze verify`.
-- Real console: headless VM shows a non-blank VGA frame.
-- Real desktop: desktop image boots to XFCE, console shows it, keyboard works.
+- Real console: manual/unrun until `scripts/e2e.sh` runs on an installed host.
+- Real desktop: manual/unrun until `scripts/e2e.sh` runs against a built image.
 - Token: expired/reused refused; non-owner 404.
 
 ## Risks

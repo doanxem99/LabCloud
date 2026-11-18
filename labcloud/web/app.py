@@ -478,7 +478,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         add_audit(conn, user["id"], "console_open", machine_id)
         # The token never goes in a URL; the viewer sends it as a subprotocol.
         ws_path = f"/machines/{machine_id}/console/ws"
-        return templates.TemplateResponse(
+        page = templates.TemplateResponse(
             request,
             "console.html",
             {
@@ -489,6 +489,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "ws_path": ws_path,
             },
         )
+        # The page carries the console token; never let a proxy or browser cache it.
+        page.headers["Cache-Control"] = "no-store"
+        return page
 
     @app.websocket("/machines/{machine_id}/console/ws")
     async def machine_console_ws(websocket: WebSocket, machine_id: int):
@@ -540,7 +543,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log.warning(
                 "vnc bridge failed", extra={"fields": {"machine_id": machine_id}}
             )
-            await websocket.close(code=1011)
+            if websocket.client_state == WebSocketState.CONNECTED:
+                await websocket.close(code=1011)
             return
         except RuntimeError:
             # send_bytes after an abrupt disconnect; the client is already gone.

@@ -111,6 +111,19 @@ def test_missing_desktop_image_fails_cleanly(conn, settings, user_id, fake_stora
     assert _job(conn, job_id)["state"] == "failed"
 
 
+def test_desktop_image_directory_fails_cleanly(conn, settings, user_id, fake_storage):
+    settings.desktop_base = settings.images_dir / "desk-dir"
+    settings.desktop_base.mkdir(parents=True)
+    mid, job_id = make_machine(conn, user_id, "desk-1", image="desktop")
+    driver = FakeDriver()
+    Provisioner(conn, driver, settings, wait_ready=lambda **kw: True).run_once()
+    row = get_machine(conn, mid)
+    assert row["state"] == "failed"
+    assert "desktop image not found" in row["last_error"]
+    assert driver.created == []
+    assert _job(conn, job_id)["state"] == "failed"
+
+
 def test_create_authorizes_management_key(conn, settings, user_id, fake_storage):
     make_machine(conn, user_id, "web-1")
     p = Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True)
@@ -246,6 +259,9 @@ def test_reconcile_sets_desktop_ready(conn, settings, tmp_path):
     Provisioner(conn, FakeDriver(), settings).reconcile()
     assert get_meta(conn, "desktop_image_ready") == "1"
     settings.desktop_base.unlink()
+    Provisioner(conn, FakeDriver(), settings).reconcile()
+    assert get_meta(conn, "desktop_image_ready") == "0"
+    settings.desktop_base.mkdir()
     Provisioner(conn, FakeDriver(), settings).reconcile()
     assert get_meta(conn, "desktop_image_ready") == "0"
 

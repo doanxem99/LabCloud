@@ -7,6 +7,7 @@ def test_owner_opens_console(client, seeded_user, running_machine, conn):
     login(client, "admin")
     r = client.get(f"/machines/{running_machine}/console")
     assert r.status_code == 200 and "noVNC" in r.text
+    assert r.headers["cache-control"] == "no-store"
     assert conn.execute("SELECT COUNT(*) FROM console_tokens").fetchone()[0] == 1
     assert conn.execute("SELECT action FROM audit ORDER BY id DESC").fetchone()[0] == "console_open"
 

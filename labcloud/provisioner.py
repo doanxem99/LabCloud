@@ -83,7 +83,7 @@ class Provisioner:
         repo.set_meta(
             self.conn,
             "desktop_image_ready",
-            "1" if self.settings.desktop_base.exists() else "0",
+            "1" if self.settings.desktop_base.is_file() else "0",
         )
         for job in repo.reclaim_stale_jobs(self.conn, now, JOB_LEASE_S):
             if job["kind"] != "create":
@@ -282,7 +282,7 @@ class Provisioner:
             log.exception("compensation failed for job %s", job["id"])
 
     def _create(self, job: sqlite3.Row, row: sqlite3.Row, spec: MachineSpec) -> None:
-        if row["image"] == "desktop" and not spec.base_image.exists():
+        if row["image"] == "desktop" and not spec.base_image.is_file():
             raise FileNotFoundError(f"desktop image not found: {spec.base_image}")
         create_overlay(spec.base_image, spec.overlay_path, spec.disk_gb)
         user_data = render_user_data(
