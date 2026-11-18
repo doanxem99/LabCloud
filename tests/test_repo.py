@@ -19,6 +19,7 @@ from labcloud.repo import (
     finish_job,
     free_port,
     get_machine,
+    get_meta,
     get_user,
     get_user_by_username,
     list_machines,
@@ -28,6 +29,7 @@ from labcloud.repo import (
     request_delete,
     reserved_ram_mb,
     set_machine,
+    set_meta,
 )
 from labcloud.validate import SIZES
 
@@ -64,6 +66,24 @@ def test_create_machine_stores_fields(conn, user_id):
     assert (row["created_at"], row["deleted_at"]) == (111, None)
     job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
     assert (job["kind"], job["state"], job["machine_id"]) == ("create", "queued", machine_id)
+
+
+def test_machine_image_defaults_to_base(conn, user_id):
+    mid, _ = make_machine(conn, user_id, "web-1")
+    assert get_machine(conn, mid)["image"] == "base"
+
+
+def test_machine_image_desktop_is_stored(conn, user_id):
+    mid, _ = make_machine(conn, user_id, "web-1", image="desktop")
+    assert get_machine(conn, mid)["image"] == "desktop"
+
+
+def test_meta_roundtrip_and_missing_key(conn):
+    assert get_meta(conn, "desktop_ready") is None
+    set_meta(conn, "desktop_ready", "1")
+    assert get_meta(conn, "desktop_ready") == "1"
+    set_meta(conn, "desktop_ready", "0")
+    assert get_meta(conn, "desktop_ready") == "0"
 
 
 def test_quota_counts_only_active_states(conn, user_id):

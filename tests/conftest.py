@@ -79,7 +79,7 @@ def fake_storage(monkeypatch):
     return calls
 
 
-def make_machine(conn, owner_id, name, size=None, bypass=False, limits=None):
+def make_machine(conn, owner_id, name, size=None, bypass=False, limits=None, image="base"):
     return create_machine(
         conn,
         owner_id=owner_id,
@@ -90,6 +90,7 @@ def make_machine(conn, owner_id, name, size=None, bypass=False, limits=None):
         ports=[],
         ssh_user="dev",
         now=0,
+        image=image,
         bypass_user_limit=bypass,
         limits=limits,
     )
