@@ -5,7 +5,7 @@ import pytest
 from conftest import FakeDriver, TEST_PUBKEY, make_machine
 from labcloud import provisioner
 from labcloud.provisioner import Provisioner, spec_from_row
-from labcloud.repo import get_machine, request_delete
+from labcloud.repo import get_machine, get_meta, request_delete
 
 
 def _job(conn, job_id):
@@ -197,3 +197,48 @@ def test_run_forever_survives_a_failed_iteration(
     p.reconcile = _explode
     with pytest.raises(_Stop):
         p.run_forever()
+
+
+def test_create_records_vnc_port(conn, settings, user_id, fake_storage):
+    machine_id, _ = make_machine(conn, user_id, "web-1")
+    driver = FakeDriver(vnc_port=5907)
+    Provisioner(conn, driver, settings, wait_ready=lambda **kw: True).run_once()
+    assert get_machine(conn, machine_id)["vnc_port"] == 5907
+
+
+def test_create_without_vnc_port_stores_null(conn, settings, user_id, fake_storage):
+    machine_id, _ = make_machine(conn, user_id, "web-1")
+    driver = FakeDriver(vnc_port=None)
+    Provisioner(conn, driver, settings, wait_ready=lambda **kw: True).run_once()
+    assert get_machine(conn, machine_id)["vnc_port"] is None
+
+
+def test_reconcile_sets_desktop_ready(conn, settings, tmp_path):
+    settings.desktop_base = tmp_path / "desk.qcow2"
+    settings.desktop_base.write_bytes(b"x")
+    Provisioner(conn, FakeDriver(), settings).reconcile()
+    assert get_meta(conn, "desktop_image_ready") == "1"
+    settings.desktop_base.unlink()
+    Provisioner(conn, FakeDriver(), settings).reconcile()
+    assert get_meta(conn, "desktop_image_ready") == "0"
+
+
+def test_reconcile_records_vnc_port_of_running_machine(conn, settings, user_id, fake_storage):
+    machine_id, _ = make_machine(conn, user_id, "web-1")
+    Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True).run_once()
+    conn.execute("UPDATE machines SET vnc_port = NULL WHERE id = ?", (machine_id,))
+    Provisioner(conn, FakeDriver(vnc_port=5908), settings).reconcile()
+    assert get_machine(conn, machine_id)["vnc_port"] == 5908
+
+
+def test_reconcile_restarted_domain_records_new_vnc_port(
+    conn, settings, user_id, fake_storage
+):
+    machine_id, _ = make_machine(conn, user_id, "web-1")
+    Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True).run_once()
+    driver = FakeDriver(state="stopped", vnc_port=5909)
+    Provisioner(conn, driver, settings).reconcile()
+    row = get_machine(conn, machine_id)
+    assert driver.started == 1
+    assert row["state"] == "running" and row["vnc_port"] == 5909
+

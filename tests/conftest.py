@@ -28,12 +28,14 @@ class FakeDriver:
         fail_start: bool = False,
         state: str = "running",
         fail_state: bool = False,
+        vnc_port: int | None = 5907,
     ) -> None:
         self.fail_create = fail_create
         self.fail_destroy = fail_destroy
         self.fail_start = fail_start
         self.fail_state = fail_state
         self.domain_state = state
+        self.vnc = vnc_port
         self.created = []
         self.destroyed = []
         self.started = 0
@@ -57,6 +59,9 @@ class FakeDriver:
         if self.fail_state:
             raise RuntimeError("state boom")
         return self.domain_state
+
+    def vnc_port(self, spec):
+        return self.vnc
 
 
 @pytest.fixture

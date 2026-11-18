@@ -2,6 +2,7 @@ import xml.etree.ElementTree as ET
 
 from labcloud.domainxml import domain_xml
 from labcloud.driver import MachineSpec
+from labcloud.libvirt_driver import LibvirtDriver
 
 
 def _spec(tmp_path, uuid: str, name: str) -> MachineSpec:
@@ -67,3 +68,33 @@ def test_domain_xml_is_kvm_with_virtio_disk_readonly_seed_and_serial(tmp_path):
     assert disks[1].find("readonly") is not None
     assert root.find("./devices/serial") is not None
     assert root.find("./devices/console") is not None
+
+
+class _FakeDomain:
+    def __init__(self, xml: str) -> None:
+        self._xml = xml
+
+    def XMLDesc(self, flags: int) -> str:
+        return self._xml
+
+
+def _driver_with_xml(monkeypatch, xml: str) -> LibvirtDriver:
+    driver = LibvirtDriver.__new__(LibvirtDriver)
+    monkeypatch.setattr(driver, "_lookup", lambda spec: _FakeDomain(xml))
+    return driver
+
+
+def test_libvirt_vnc_port_reads_assigned_port(tmp_path, monkeypatch):
+    spec = make_spec(tmp_path)
+    xml = domain_xml(spec).replace(
+        "<graphics type='vnc' listen='127.0.0.1' autoport='yes'/>",
+        "<graphics type='vnc' port='5907' autoport='no' listen='127.0.0.1'/>",
+    )
+    assert _driver_with_xml(monkeypatch, xml).vnc_port(spec) == 5907
+
+
+def test_libvirt_vnc_port_is_none_without_an_assigned_port(tmp_path, monkeypatch):
+    spec = make_spec(tmp_path)
+    autoport = domain_xml(spec).replace("autoport='yes'", "autoport='no' port='-1'")
+    assert _driver_with_xml(monkeypatch, autoport).vnc_port(spec) is None
+    assert _driver_with_xml(monkeypatch, "<domain><devices/></domain>").vnc_port(spec) is None
