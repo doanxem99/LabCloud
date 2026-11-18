@@ -5,6 +5,8 @@ from labcloud.repo import consume_console_token, create_console_token
 def test_console_token_single_use(conn, user_id, machine_id):
     token = create_console_token(conn, machine_id=machine_id, user_id=user_id, now=100)
     assert consume_console_token(conn, token, machine_id, user_id, now=101)
+    row = conn.execute("SELECT used_at FROM console_tokens").fetchone()
+    assert row["used_at"] == 101
     assert not consume_console_token(conn, token, machine_id, user_id, now=102)
 
 

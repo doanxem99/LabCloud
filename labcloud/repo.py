@@ -331,6 +331,7 @@ def create_console_token(
     now: int,
     ttl_s: int = 60,
 ) -> str:
+    """Store a single-use token hash and return the plaintext. The caller commits."""
     token = secrets.token_urlsafe(32)
     conn.execute(
         "INSERT INTO console_tokens (token_hash, machine_id, user_id, created_at, expires_at)"
