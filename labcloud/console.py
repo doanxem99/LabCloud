@@ -5,6 +5,18 @@ from __future__ import annotations
 import asyncio
 
 CHUNK_BYTES = 65536
+BINARY_SUBPROTOCOL = "binary"
+# The token rides in a subprotocol so it never enters the URL or an access log.
+TOKEN_SUBPROTOCOL = "labcloud-token."
+
+
+def token_from_subprotocols(subprotocols) -> str:
+    """Return the offered console token, or "" when no token protocol was offered."""
+    for offered in subprotocols:
+        if offered.startswith(TOKEN_SUBPROTOCOL):
+            return offered[len(TOKEN_SUBPROTOCOL) :]
+    return ""
+
 
 
 async def bridge(ws, host: str, port: int, *, connect=asyncio.open_connection) -> None:

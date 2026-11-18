@@ -1,7 +1,6 @@
 """WebSocket to VNC bridge: the frame pump and the handshake route."""
 
 import asyncio
-import re
 import socketserver
 import threading
 import time
@@ -11,7 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from conftest import login, make_machine
 from labcloud import repo
-from labcloud.console import bridge
+from labcloud.console import TOKEN_SUBPROTOCOL, bridge
 from labcloud.repo import set_machine
 
 
@@ -93,71 +92,91 @@ def console_machine(conn, owner_id, port, name="ws-1", state="running"):
     return machine_id
 
 
-def console_token(client, machine_id):
-    page = client.get(f"/machines/{machine_id}/console").text
-    match = re.search(r'console/ws\?token=([^"]+)', page)
-    assert match is not None, "console page has no websocket token"
-    return match.group(1)
+def mint(conn, machine_id, user_id):
+    return repo.create_console_token(
+        conn, machine_id=machine_id, user_id=user_id, now=int(time.time())
+    )
 
 
-def assert_close(client, url, code):
-    with pytest.raises(WebSocketDisconnect) as exc:
-        with client.websocket_connect(url):
-            pass
+def ws_url(machine_id):
+    return f"/machines/{machine_id}/console/ws"
+
+
+def token_protocol(token):
+    return f"{TOKEN_SUBPROTOCOL}{token}"
+
+
+def assert_close(client, machine_id, subprotocols, code):
+    """The server accepts first, then closes, so the code is observable."""
+    with client.websocket_connect(ws_url(machine_id), subprotocols=subprotocols) as ws:
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_bytes()
     assert exc.value.code == code
 
 
 def test_bad_token_closes_4401(client, conn, seeded_user, running_machine):
     login(client, "admin")
     assert_close(
-        client, f"/machines/{running_machine}/console/ws?token=bad", 4401
+        client,
+        running_machine,
+        ["binary", token_protocol("bad")],
+        4401,
     )
+
+
+def test_missing_token_subprotocol_closes_4401(
+    client, conn, seeded_user, running_machine
+):
+    login(client, "admin")
+    assert_close(client, running_machine, ["binary"], 4401)
 
 
 def test_reused_token_closes_4401(client, conn, normal_user, echo_port):
     machine_id = console_machine(conn, normal_user, echo_port)
     login(client, "alice")
-    token = console_token(client, machine_id)
-    url = f"/machines/{machine_id}/console/ws?token={token}"
-    with client.websocket_connect(url) as ws:
+    token = mint(conn, machine_id, normal_user)
+    subprotocols = ["binary", token_protocol(token)]
+    with client.websocket_connect(ws_url(machine_id), subprotocols=subprotocols) as ws:
         ws.send_bytes(b"hi")
         assert ws.receive_bytes() == b"hi"
-    assert_close(client, url, 4401)
+    assert_close(client, machine_id, subprotocols, 4401)
 
 
 def test_missing_machine_closes_4404(client, conn, seeded_user):
     login(client, "admin")
-    assert_close(client, "/machines/99999/console/ws?token=bad", 4404)
+    assert_close(client, 99999, ["binary", token_protocol("bad")], 4404)
 
 
 def test_not_running_closes_4409(client, conn, seeded_user, stopped_machine):
-    token = repo.create_console_token(
-        conn, machine_id=stopped_machine, user_id=seeded_user, now=int(time.time())
-    )
+    token = mint(conn, stopped_machine, seeded_user)
     login(client, "admin")
     assert_close(
-        client, f"/machines/{stopped_machine}/console/ws?token={token}", 4409
+        client,
+        stopped_machine,
+        ["binary", token_protocol(token)],
+        4409,
     )
 
 
 def test_other_users_token_closes_4401(
     client, conn, normal_user, seeded_user, running_machine
 ):
-    token = repo.create_console_token(
-        conn, machine_id=running_machine, user_id=seeded_user, now=int(time.time())
-    )
+    token = mint(conn, running_machine, seeded_user)
     login(client, "alice")
     assert_close(
-        client, f"/machines/{running_machine}/console/ws?token={token}", 4401
+        client,
+        running_machine,
+        ["binary", token_protocol(token)],
+        4401,
     )
 
 
 def test_owner_relays_binary_frames(client, conn, normal_user, echo_port):
     machine_id = console_machine(conn, normal_user, echo_port)
     login(client, "alice")
-    token = console_token(client, machine_id)
+    token = mint(conn, machine_id, normal_user)
     with client.websocket_connect(
-        f"/machines/{machine_id}/console/ws?token={token}", subprotocols=["binary"]
+        ws_url(machine_id), subprotocols=["binary", token_protocol(token)]
     ) as ws:
         assert ws.accepted_subprotocol == "binary"
         ws.send_bytes(b"hello vnc")
@@ -169,9 +188,58 @@ def test_admin_relays_frames_for_another_owner(
 ):
     machine_id = console_machine(conn, normal_user, echo_port)
     login(client, "admin")
-    token = console_token(client, machine_id)
+    token = mint(conn, machine_id, seeded_user)
     with client.websocket_connect(
-        f"/machines/{machine_id}/console/ws?token={token}", subprotocols=["binary"]
+        ws_url(machine_id), subprotocols=["binary", token_protocol(token)]
     ) as ws:
         ws.send_bytes(b"pixels")
         assert ws.receive_bytes() == b"pixels"
+
+
+def test_binary_subprotocol_only_when_offered(client, conn, normal_user, echo_port):
+    machine_id = console_machine(conn, normal_user, echo_port)
+    login(client, "alice")
+    token = mint(conn, machine_id, normal_user)
+    with client.websocket_connect(
+        ws_url(machine_id), subprotocols=[token_protocol(token)]
+    ) as ws:
+        assert ws.accepted_subprotocol is None
+        ws.send_bytes(b"raw")
+        assert ws.receive_bytes() == b"raw"
+
+
+def test_admin_with_foreign_token_closes_4401_and_keeps_it_unused(
+    client, conn, normal_user, seeded_user, echo_port
+):
+    machine_id = console_machine(conn, normal_user, echo_port)
+    foreign = mint(conn, machine_id, normal_user)
+    login(client, "admin")
+    assert_close(client, machine_id, ["binary", token_protocol(foreign)], 4401)
+    row = conn.execute(
+        "SELECT used_at FROM console_tokens WHERE token_hash = ?",
+        (repo.console_token_hash(foreign),),
+    ).fetchone()
+    assert row["used_at"] is None
+
+    own = mint(conn, machine_id, seeded_user)
+    with client.websocket_connect(
+        ws_url(machine_id), subprotocols=["binary", token_protocol(own)]
+    ) as ws:
+        ws.send_bytes(b"after mismatch")
+        assert ws.receive_bytes() == b"after mismatch"
+
+
+def test_bridge_runtime_error_exits_cleanly(
+    client, conn, normal_user, echo_port, monkeypatch
+):
+    async def boom(*args, **kwargs):
+        raise RuntimeError("send after disconnect")
+
+    monkeypatch.setattr("labcloud.web.app.bridge", boom)
+    machine_id = console_machine(conn, normal_user, echo_port)
+    login(client, "alice")
+    token = mint(conn, machine_id, normal_user)
+    with client.websocket_connect(
+        ws_url(machine_id), subprotocols=["binary", token_protocol(token)]
+    ):
+        pass
