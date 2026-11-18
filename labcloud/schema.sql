@@ -16,7 +16,9 @@ CREATE TABLE IF NOT EXISTS machines (
     vcpu INTEGER NOT NULL,
     ram_mb INTEGER NOT NULL,
     disk_gb INTEGER NOT NULL,
+    image TEXT NOT NULL DEFAULT 'base',
     ssh_port INTEGER UNIQUE,
+    vnc_port INTEGER,
     ssh_user TEXT NOT NULL,
     pubkey TEXT NOT NULL,
     pubkey_fingerprint TEXT,
@@ -68,6 +70,22 @@ CREATE TABLE IF NOT EXISTS audit (
     detail TEXT
 );
 
+CREATE TABLE IF NOT EXISTS console_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT NOT NULL UNIQUE,
+    machine_id INTEGER NOT NULL REFERENCES machines(id),
+    user_id INTEGER REFERENCES users(id),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    used_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_machines_owner ON machines(owner_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_state_created ON jobs(state, created_at);
 CREATE INDEX IF NOT EXISTS idx_alerts_machine_check ON alerts(machine_id, "check");
+CREATE INDEX IF NOT EXISTS idx_console_tokens_expires ON console_tokens(expires_at);

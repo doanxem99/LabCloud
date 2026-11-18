@@ -95,6 +95,12 @@ def make_machine(conn, owner_id, name, size=None, bypass=False, limits=None):
     )
 
 
+def write_config(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[web]\nsession_secret = "x"\n', encoding="utf-8")
+    return cfg
+
+
 @pytest.fixture
 def settings(tmp_path):
     images = tmp_path / "images"
@@ -106,6 +112,7 @@ def settings(tmp_path):
         db_path=tmp_path / "labcloud.db",
         images_dir=images,
         base_image=images / "noble-server-cloudimg-amd64.img",
+        desktop_base=images / "noble-desktop.qcow2",
         management_key=management_key,
         session_secret="test-secret",
     )
