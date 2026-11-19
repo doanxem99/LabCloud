@@ -11,13 +11,15 @@ import time
 import uuid
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.websockets import WebSocketState
 
 from labcloud import repo
 from labcloud.config import Settings, load_settings
+from labcloud.console import BINARY_SUBPROTOCOL, bridge, token_from_subprotocols
 from labcloud.db import connect
 from labcloud.keys import normalize_pubkey
 from labcloud.log import configure_logging
@@ -108,17 +110,19 @@ def _visible_machine(
 def _new_form_response(
     request: Request,
     user: sqlite3.Row,
+    conn: sqlite3.Connection,
     error: str | None = None,
     values: dict[str, str] | None = None,
     status_code: int = 200,
 ):
+    desktop_ready = repo.get_meta(conn, "desktop_image_ready") == "1"
     return templates.TemplateResponse(
         request,
         "machine_new.html",
         {
             "user": user,
             "page_title": "New machine",
-            "sizes": size_options(),
+            "sizes": size_options(desktop_ready),
             "values": values or _form_values(),
             "error": error,
         },
@@ -296,8 +300,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.get("/machines/new")
-    def machine_new(request: Request, user: sqlite3.Row = Depends(login_required)):
-        return _new_form_response(request, user)
+    def machine_new(
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        return _new_form_response(request, user, conn)
 
     @app.post("/machines")
     def machine_create(
@@ -327,6 +335,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             clean_name = validate_machine_name(name)
             port_list = parse_ports(ports)
+            image = "base"
             if dev_mode:
                 machine_size = validate_dev(
                     _whole_number(vcpu, "vCPU count"),
@@ -335,7 +344,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     port_list,
                 )
             else:
-                machine_size = resolve_size(size or "small")
+                size = size or "small"
+                machine_size = resolve_size(size)
+                if size == "desktop" and repo.get_meta(conn, "desktop_image_ready") != "1":
+                    raise ValueError("desktop size is not available")
+                image = "desktop" if size == "desktop" else "base"
             key_line, fingerprint = normalize_pubkey(pubkey.strip())
             machine_id, _job_id = repo.create_machine(
                 conn,
@@ -347,6 +360,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ports=port_list,
                 ssh_user=user["username"],
                 now=int(time.time()),
+                image=image,
                 bypass_user_limit=user["role"] == "admin",
                 limits=repo.Limits(
                     per_user_limit=settings.per_user_limit,
@@ -359,6 +373,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _new_form_response(
                 request,
                 user,
+                conn,
                 f"{exc}. Adjust the value and try again.",
                 values,
                 400,
@@ -367,6 +382,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _new_form_response(
                 request,
                 user,
+                conn,
                 "Quota reached: this machine would exceed the per-user machine limit"
                 " or the host RAM budget. Delete a machine, then try again.",
                 values,
@@ -376,6 +392,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _new_form_response(
                 request,
                 user,
+                conn,
                 f"The name {name.strip()!r} is already used by one of your machines,"
                 " including deleted machines. Choose another name.",
                 values,
@@ -385,6 +402,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _new_form_response(
                 request,
                 user,
+                conn,
                 "No SSH port is free. Delete a machine to release a port, then try again.",
                 values,
                 400,
@@ -429,6 +447,115 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "owner": owner["username"] if owner is not None else "unknown",
             },
         )
+
+    @app.get("/machines/{machine_id}/console")
+    def machine_console(
+        machine_id: int,
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        machine = _visible_machine(conn, machine_id, user)
+        if machine["state"] != "running":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Cannot open the console: the machine is"
+                    f" {machine['state']}, not running."
+                ),
+            )
+        if machine["vnc_port"] is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Cannot open the console: no VNC port is assigned yet.",
+            )
+        token = repo.create_console_token(
+            conn,
+            machine_id=machine_id,
+            user_id=user["id"],
+            now=int(time.time()),
+        )
+        add_audit(conn, user["id"], "console_open", machine_id)
+        # The token never goes in a URL; the viewer sends it as a subprotocol.
+        ws_path = f"/machines/{machine_id}/console/ws"
+        page = templates.TemplateResponse(
+            request,
+            "console.html",
+            {
+                "user": user,
+                "page_title": f"{machine['name']} console",
+                "machine": machine,
+                "token": token,
+                "ws_path": ws_path,
+            },
+        )
+        # The page carries the console token; never let a proxy or browser cache it.
+        page.headers["Cache-Control"] = "no-store"
+        return page
+
+    @app.websocket("/machines/{machine_id}/console/ws")
+    async def machine_console_ws(websocket: WebSocket, machine_id: int):
+        offered = list(websocket.scope.get("subprotocols") or [])
+        # The HTTP session middleware skips websocket scopes, so read the cookie here.
+        data = decode_session(
+            settings.session_secret, websocket.cookies.get(COOKIE_NAME, "")
+        )
+        port: int | None = None
+        reject = 0
+        conn = connect(settings.db_path)
+        try:
+            user = get_user(conn, data["uid"]) if data is not None else None
+            machine = repo.get_machine(conn, machine_id) if user is not None else None
+            if user is None:
+                reject = 4401
+            elif machine is None or machine["state"] == "deleted":
+                reject = 4404
+            elif user["role"] != "admin" and machine["owner_id"] != user["id"]:
+                reject = 4401
+            elif not repo.consume_console_token(
+                conn,
+                token_from_subprotocols(offered),
+                machine_id,
+                user["id"],
+                int(time.time()),
+            ):
+                reject = 4401
+            elif machine["state"] != "running":
+                reject = 4409
+            elif machine["vnc_port"] is None:
+                reject = 1011
+            else:
+                port = machine["vnc_port"]
+        finally:
+            conn.close()
+
+        # A close before accept turns into an HTTP 403, so the codes only reach
+        # the client after a normal handshake.
+        await websocket.accept(
+            subprotocol=BINARY_SUBPROTOCOL if BINARY_SUBPROTOCOL in offered else None
+        )
+        if reject:
+            await websocket.close(code=reject)
+            return
+        try:
+            await bridge(websocket, "127.0.0.1", port)
+        except OSError:
+            log.warning(
+                "vnc bridge failed", extra={"fields": {"machine_id": machine_id}}
+            )
+            if websocket.client_state == WebSocketState.CONNECTED:
+                await websocket.close(code=1011)
+            return
+        except RuntimeError:
+            # send_bytes after an abrupt disconnect; the client is already gone.
+            log.info(
+                "vnc bridge stopped", extra={"fields": {"machine_id": machine_id}}
+            )
+            return
+        # The peer already sent websocket.disconnect on a normal close; a second
+        # close frame makes uvicorn raise "Unexpected ASGI message".
+        if websocket.client_state == WebSocketState.CONNECTED:
+            await websocket.close(code=1000)
 
     @app.get("/machines/{machine_id}/status")
     def machine_status(

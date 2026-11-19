@@ -7,6 +7,7 @@ DEFAULT_CONFIG = Path("/etc/labcloud/config.toml")
 DEFAULT_DB = Path("/var/lib/labcloud/labcloud.db")
 DEFAULT_IMAGES_DIR = Path("/var/lib/libvirt/images/labcloud")
 DEFAULT_BASE_IMAGE_NAME = "noble-server-cloudimg-amd64.img"
+DEFAULT_DESKTOP_IMAGE_NAME = "noble-desktop.qcow2"
 DEFAULT_MANAGEMENT_KEY = Path("/etc/labcloud/ssh/management_ed25519")
 DEFAULT_SSH_PORT_START = 2201
 DEFAULT_SSH_PORT_END = 2299
@@ -23,6 +24,7 @@ class Settings:
     db_path: Path
     images_dir: Path
     base_image: Path
+    desktop_base: Path
     management_key: Path
     session_secret: str
     telegram_bot_token: str | None = None
@@ -61,6 +63,7 @@ def load_settings(path: Path | None = None) -> Settings:
         db_path=Path(db.get("path", DEFAULT_DB)),
         images_dir=images_dir,
         base_image=Path(images.get("base", images_dir / DEFAULT_BASE_IMAGE_NAME)),
+        desktop_base=Path(images.get("desktop", images_dir / DEFAULT_DESKTOP_IMAGE_NAME)),
         management_key=Path(ssh.get("management_key", DEFAULT_MANAGEMENT_KEY)),
         session_secret=secret,
         telegram_bot_token=telegram.get("bot_token") or None,

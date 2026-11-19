@@ -13,6 +13,7 @@ class MachineSpec:
     ssh_port: int
     overlay_path: Path
     seed_path: Path
+    base_image: Path
 
 
 class ProvisionerDriver(Protocol):
@@ -23,3 +24,5 @@ class ProvisionerDriver(Protocol):
     def start(self, spec: MachineSpec) -> None: ...
 
     def state(self, spec: MachineSpec) -> str: ...
+
+    def vnc_port(self, spec: MachineSpec) -> int | None: ...

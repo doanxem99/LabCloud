@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import secrets
 import sqlite3
 import time
 import uuid
@@ -127,6 +129,7 @@ def create_machine(
     ports: list[int],
     ssh_user: str,
     now: int,
+    image: str = "base",
     bypass_user_limit: bool = False,
     limits: Limits | None = None,
 ) -> tuple[int, int]:
@@ -150,15 +153,17 @@ def create_machine(
                 f"no free SSH port in {limits.port_start}-{limits.port_end}"
             )
         machine_id = conn.execute(
-            "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, ssh_port,"
-            " ssh_user, pubkey, pubkey_fingerprint, extra_ports, domain_uuid, autostart,"
-            " created_at) VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, image,"
+            " ssh_port, ssh_user, pubkey, pubkey_fingerprint, extra_ports, domain_uuid,"
+            " autostart, created_at)"
+            " VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
             (
                 owner_id,
                 name,
                 size.vcpu,
                 size.ram_mb,
                 size.disk_gb,
+                image,
                 ssh_port,
                 ssh_user,
                 pubkey,
@@ -299,3 +304,55 @@ def add_audit(
         "INSERT INTO audit (user_id, action, machine_id, at) VALUES (?, ?, ?, ?)",
         (user_id, action, machine_id, _now(now)),
     )
+
+
+def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM app_meta WHERE key = ?", (key,)).fetchone()
+    return None if row is None else row["value"]
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO app_meta (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def console_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_console_token(
+    conn: sqlite3.Connection,
+    *,
+    machine_id: int,
+    user_id: int,
+    now: int,
+    ttl_s: int = 60,
+) -> str:
+    """Store a single-use token hash and return the plaintext. The caller commits."""
+    token = secrets.token_urlsafe(32)
+    conn.execute(
+        "INSERT INTO console_tokens (token_hash, machine_id, user_id, created_at, expires_at)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (console_token_hash(token), machine_id, user_id, now, now + ttl_s),
+    )
+    return token
+
+
+def consume_console_token(
+    conn: sqlite3.Connection,
+    token: str,
+    machine_id: int,
+    user_id: int,
+    now: int,
+) -> bool:
+    row = conn.execute(
+        "UPDATE console_tokens SET used_at = ?"
+        " WHERE token_hash = ? AND machine_id = ? AND user_id = ?"
+        " AND used_at IS NULL AND expires_at > ?"
+        " RETURNING id",
+        (now, console_token_hash(token), machine_id, user_id, now),
+    ).fetchone()
+    return row is not None

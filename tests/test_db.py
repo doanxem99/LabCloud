@@ -3,9 +3,54 @@ import logging
 import sys
 from pathlib import Path
 
+from conftest import write_config
 from labcloud.config import load_settings
 from labcloud.db import connect, init_db
 from labcloud.log import JsonFormatter, configure_logging
+
+
+PHASE1_MACHINES = """
+CREATE TABLE machines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (
+        state IN ('creating', 'running', 'stopped', 'failed', 'deleting', 'deleted')
+    ),
+    vcpu INTEGER NOT NULL,
+    ram_mb INTEGER NOT NULL,
+    disk_gb INTEGER NOT NULL,
+    ssh_port INTEGER UNIQUE,
+    ssh_user TEXT NOT NULL,
+    pubkey TEXT NOT NULL,
+    pubkey_fingerprint TEXT,
+    extra_ports TEXT NOT NULL DEFAULT '[]',
+    domain_uuid TEXT,
+    volume_path TEXT,
+    seed_path TEXT,
+    autostart INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    deleted_at INTEGER,
+    last_error TEXT,
+    UNIQUE (owner_id, name)
+)
+"""
+
+
+def columns(conn, table):
+    return {r["name"]: r for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def indexes(conn, table):
+    return {r["name"] for r in conn.execute(f"PRAGMA index_list({table})")}
+
+
+def insert_machine(conn, owner_id, name):
+    conn.execute(
+        "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, ssh_user,"
+        " pubkey, created_at) VALUES (?, ?, 'running', 1, 512, 5, 'dev', 'k', 0)",
+        (owner_id, name),
+    )
 
 
 def test_init_db_creates_all_tables(tmp_path):
@@ -14,6 +59,55 @@ def test_init_db_creates_all_tables(tmp_path):
     names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"users", "machines", "jobs", "alerts", "audit"} <= names
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    cols = columns(conn, "machines")
+    assert cols["image"]["dflt_value"] == "'base'"
+    assert "vnc_port" in cols
+    assert "idx_console_tokens_expires" in indexes(conn, "console_tokens")
+
+
+def test_machine_image_defaults_to_base(conn, user_id):
+    insert_machine(conn, user_id, "fresh")
+    row = conn.execute("SELECT image FROM machines WHERE name = 'fresh'").fetchone()
+    assert row["image"] == "base"
+
+
+def test_migration_adds_console_columns(tmp_path):
+    conn = connect(tmp_path / "old.db")
+    conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+    conn.execute(PHASE1_MACHINES)
+    conn.execute("INSERT INTO users (id) VALUES (1)")
+    insert_machine(conn, 1, "old")
+    init_db(conn)
+    cols = columns(conn, "machines")
+    assert {"image", "vnc_port"} <= cols.keys()
+    old = conn.execute("SELECT image, vnc_port FROM machines WHERE name = 'old'").fetchone()
+    assert (old["image"], old["vnc_port"]) == ("base", None)
+    assert conn.execute("PRAGMA table_info(console_tokens)").fetchall()
+    assert conn.execute("PRAGMA table_info(app_meta)").fetchall()
+    assert "idx_console_tokens_expires" in indexes(conn, "console_tokens")
+    insert_machine(conn, 1, "after-upgrade")
+    row = conn.execute(
+        "SELECT image, vnc_port FROM machines WHERE name = 'after-upgrade'"
+    ).fetchone()
+    assert (row["image"], row["vnc_port"]) == ("base", None)
+    init_db(conn)
+    assert {"image", "vnc_port"} <= columns(conn, "machines").keys()
+
+
+def test_desktop_base_default(tmp_path):
+    s = load_settings(write_config(tmp_path))
+    assert s.desktop_base == s.images_dir / "noble-desktop.qcow2"
+
+
+def test_desktop_base_from_toml(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        '[web]\nsession_secret = "x"\n[images]\n'
+        'dir = "/tmp/imgs"\ndesktop = "/tmp/desk.qcow2"\n',
+        encoding="utf-8",
+    )
+    s = load_settings(cfg)
+    assert s.desktop_base == Path("/tmp/desk.qcow2")
 
 
 def test_load_settings_from_toml(tmp_path):

@@ -15,3 +15,20 @@ def connect(path: Path) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    migrate(conn)
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Add columns missing from a database created by an older schema.
+
+    The tables added for the console feature are created by schema.sql, which
+    runs before this function; ALTER TABLE is the only step SQLite cannot make
+    idempotent on its own.
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(machines)")}
+    if "image" not in cols:
+        conn.execute(
+            "ALTER TABLE machines ADD COLUMN image TEXT NOT NULL DEFAULT 'base'"
+        )
+    if "vnc_port" not in cols:
+        conn.execute("ALTER TABLE machines ADD COLUMN vnc_port INTEGER")

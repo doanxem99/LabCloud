@@ -21,6 +21,7 @@ SIZES = {
     "small": MachineSize(vcpu=1, ram_mb=1024, disk_gb=10),
     "medium": MachineSize(vcpu=2, ram_mb=2048, disk_gb=20),
     "large": MachineSize(vcpu=4, ram_mb=4096, disk_gb=40),
+    "desktop": MachineSize(vcpu=2, ram_mb=4096, disk_gb=20),
 }
 
 
@@ -29,8 +30,12 @@ def _check_range(label: str, value: int, low: int, high: int) -> None:
         raise ValueError(f"{label} must be between {low} and {high}")
 
 
-def size_options() -> dict[str, MachineSize]:
-    return dict(SIZES)
+def size_options(desktop_ready: bool = False) -> dict[str, MachineSize]:
+    return {
+        name: size
+        for name, size in SIZES.items()
+        if name != "desktop" or desktop_ready
+    }
 
 
 def resolve_size(name: str) -> MachineSize:

@@ -42,6 +42,17 @@
 
 <section class="section">
   <h2>Connect</h2>
+  <div class="form-actions">
+    {% if machine["state"] == "running" and machine["vnc_port"] is not none %}
+    <a class="button" href="/machines/{{ machine['id'] }}/console">Open console</a>
+    {% else %}
+    <button type="button" disabled>Open console</button>
+    <p class="hint">
+      {% if machine["state"] != "running" %}Console needs a running machine.
+      {% else %}Console needs a VNC port.{% endif %}
+    </p>
+    {% endif %}
+  </div>
   {% if ssh_command %}
   <pre class="command"><code>{{ ssh_command }}</code></pre>
   <p class="hint">Run this from the computer that holds the private key for the

@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from labcloud.config import Settings
 from labcloud.db import connect, init_db
-from labcloud.repo import create_machine
+from labcloud.repo import create_machine, set_machine
 from labcloud.security import hash_password
 from labcloud.validate import SIZES
 from labcloud.web.app import create_app
@@ -28,12 +28,14 @@ class FakeDriver:
         fail_start: bool = False,
         state: str = "running",
         fail_state: bool = False,
+        vnc_port: int | None = 5907,
     ) -> None:
         self.fail_create = fail_create
         self.fail_destroy = fail_destroy
         self.fail_start = fail_start
         self.fail_state = fail_state
         self.domain_state = state
+        self.vnc = vnc_port
         self.created = []
         self.destroyed = []
         self.started = 0
@@ -58,6 +60,9 @@ class FakeDriver:
             raise RuntimeError("state boom")
         return self.domain_state
 
+    def vnc_port(self, spec):
+        return self.vnc
+
 
 @pytest.fixture
 def fake_storage(monkeypatch):
@@ -79,7 +84,7 @@ def fake_storage(monkeypatch):
     return calls
 
 
-def make_machine(conn, owner_id, name, size=None, bypass=False, limits=None):
+def make_machine(conn, owner_id, name, size=None, bypass=False, limits=None, image="base"):
     return create_machine(
         conn,
         owner_id=owner_id,
@@ -90,9 +95,16 @@ def make_machine(conn, owner_id, name, size=None, bypass=False, limits=None):
         ports=[],
         ssh_user="dev",
         now=0,
+        image=image,
         bypass_user_limit=bypass,
         limits=limits,
     )
+
+
+def write_config(tmp_path):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[web]\nsession_secret = "x"\n', encoding="utf-8")
+    return cfg
 
 
 @pytest.fixture
@@ -106,6 +118,7 @@ def settings(tmp_path):
         db_path=tmp_path / "labcloud.db",
         images_dir=images,
         base_image=images / "noble-server-cloudimg-amd64.img",
+        desktop_base=images / "noble-desktop.qcow2",
         management_key=management_key,
         session_secret="test-secret",
     )
@@ -170,3 +183,24 @@ def csrf(client):
 @pytest.fixture
 def machine_id(conn, user_id):
     return make_machine(conn, user_id, "m1")[0]
+
+
+@pytest.fixture
+def running_machine(conn, seeded_user):
+    machine_id = make_machine(conn, seeded_user, "console-1")[0]
+    set_machine(conn, machine_id, "running", 0, vnc_port=5907)
+    return machine_id
+
+
+@pytest.fixture
+def stopped_machine(conn, seeded_user):
+    machine_id = make_machine(conn, seeded_user, "console-2")[0]
+    set_machine(conn, machine_id, "stopped", 0, vnc_port=5908)
+    return machine_id
+
+
+@pytest.fixture
+def machine_without_vnc(conn, seeded_user):
+    machine_id = make_machine(conn, seeded_user, "console-3")[0]
+    set_machine(conn, machine_id, "running", 0, vnc_port=None)
+    return machine_id

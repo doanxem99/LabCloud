@@ -1,3 +1,5 @@
+import xml.etree.ElementTree as ET
+
 from labcloud.domainxml import domain_xml
 from labcloud.driver import MachineSpec
 
@@ -64,6 +66,21 @@ class LibvirtDriver:
         if domain is None:
             return "missing"
         return self._states.get(domain.state()[0], "unknown")
+
+    def vnc_port(self, spec: MachineSpec) -> int | None:
+        """The domain's live VNC port, or None while libvirt has not assigned one."""
+        domain = self._lookup(spec)
+        if domain is None:
+            return None
+        root = ET.fromstring(domain.XMLDesc(0))
+        graphics = root.find(".//graphics[@type='vnc']")
+        if graphics is None:
+            return None
+        try:
+            port = int(graphics.get("port", ""))
+        except ValueError:
+            return None
+        return port if port > 0 else None
 
     def _lookup(self, spec: MachineSpec):
         try:

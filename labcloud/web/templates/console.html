@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="crumbs"><a href="/machines">Machines</a> /
+      <a href="/machines/{{ machine['id'] }}">{{ machine["name"] }}</a></p>
+    <h1>{{ machine["name"] }} console</h1>
+  </div>
+  <a class="button button-secondary" href="/machines/{{ machine['id'] }}">Back to machine</a>
+</div>
+
+<section class="section">
+  <h2>noVNC console</h2>
+  <p id="console-status" class="console-status" role="status">Connecting</p>
+  <div class="console-frame">
+    <canvas id="console-canvas" data-ws="{{ ws_path }}" aria-label="Remote screen"></canvas>
+  </div>
+  <p class="hint">The token expires after 60 seconds and works once. Reload this
+    page to get a new one.</p>
+</section>
+
+<style>
+  .console-status {
+    font-weight: 600;
+    margin: 0 0 8px;
+  }
+
+  .console-status[data-state="connected"] { color: var(--accent); }
+  .console-status[data-state="error"] { color: var(--danger); }
+
+  .console-frame {
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    height: min(70vh, 720px);
+    overflow: hidden;
+  }
+
+  .console-frame canvas {
+    display: block;
+    height: 100%;
+    width: 100%;
+    outline: none;
+  }
+</style>
+
+<script type="module">
+  import RFB from "{{ url_for('static', path='novnc/core/rfb.js') }}";
+
+  const token = {{ token|tojson }};
+  const canvas = document.getElementById("console-canvas");
+  const status = document.getElementById("console-status");
+  const wsPath = canvas.dataset.ws;
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+
+  function setStatus(text, state) {
+    status.textContent = text;
+    status.dataset.state = state;
+  }
+
+  const rfb = new RFB(canvas, `${scheme}://${location.host}${wsPath}`, {
+    wsProtocols: ["binary", "labcloud-token." + token],
+    credentials: { password: "" },
+  });
+
+  rfb.scaleViewport = true;
+  rfb.clipViewport = true;
+
+  rfb.addEventListener("connect", () => {
+    setStatus("Connected", "connected");
+    rfb.focus();
+  });
+  rfb.addEventListener("disconnect", () => {
+    setStatus("Disconnected - reload to reconnect", "error");
+  });
+</script>
+{% endblock %}

@@ -35,6 +35,9 @@ def spec_from_row(row: sqlite3.Row, settings: Settings) -> MachineSpec:
         ssh_port=row["ssh_port"],
         overlay_path=settings.images_dir / f"{domain_uuid}.qcow2",
         seed_path=settings.images_dir / f"{domain_uuid}-seed.iso",
+        base_image=(
+            settings.desktop_base if row["image"] == "desktop" else settings.base_image
+        ),
     )
 
 
@@ -77,6 +80,11 @@ class Provisioner:
 
     def reconcile(self) -> None:
         now = self._now()
+        repo.set_meta(
+            self.conn,
+            "desktop_image_ready",
+            "1" if self.settings.desktop_base.is_file() else "0",
+        )
         for job in repo.reclaim_stale_jobs(self.conn, now, JOB_LEASE_S):
             if job["kind"] != "create":
                 self._requeue_stale_delete(job, now)
@@ -131,16 +139,34 @@ class Provisioner:
                 log.warning(
                     "domain state unknown for machine %s; leaving it running", row["id"]
                 )
+            self._record_vnc_port(row, spec, now)
             return
         if state == "stopped":
             try:
                 self.driver.start(spec)
             except Exception as error:
                 repo.set_machine(self.conn, row["id"], "stopped", now, last_error=str(error))
+                return
+            self._record_vnc_port(row, spec, now)
             return
         repo.set_machine(
             self.conn, row["id"], "failed", now, last_error=f"domain is {state}"
         )
+
+    def _record_vnc_port(
+        self, row: sqlite3.Row, spec: MachineSpec, now: int
+    ) -> None:
+        repo.set_machine(
+            self.conn, row["id"], "running", now, vnc_port=self._vnc_port(spec)
+        )
+
+    def _vnc_port(self, spec: MachineSpec) -> int | None:
+        """Never guess a port, and never fail a job because libvirt did not say."""
+        try:
+            return self.driver.vnc_port(spec)
+        except Exception:
+            log.warning("cannot read VNC port for %s", spec.name, exc_info=True)
+            return None
 
     def run_forever(self) -> None:
         while True:
@@ -256,7 +282,9 @@ class Provisioner:
             log.exception("compensation failed for job %s", job["id"])
 
     def _create(self, job: sqlite3.Row, row: sqlite3.Row, spec: MachineSpec) -> None:
-        create_overlay(self.settings.base_image, spec.overlay_path, spec.disk_gb)
+        if row["image"] == "desktop" and not spec.base_image.is_file():
+            raise FileNotFoundError(f"desktop image not found: {spec.base_image}")
+        create_overlay(spec.base_image, spec.overlay_path, spec.disk_gb)
         user_data = render_user_data(
             hostname=row["name"],
             ssh_user=row["ssh_user"],
@@ -282,7 +310,9 @@ class Provisioner:
             # queued delete owns the machine and its cleanup.
             self._finish(job, "done")
             return
-        repo.set_machine(self.conn, row["id"], "running", self._now())
+        repo.set_machine(
+            self.conn, row["id"], "running", self._now(), vnc_port=self._vnc_port(spec)
+        )
         self._finish(job, "done")
 
     def _compensate(
