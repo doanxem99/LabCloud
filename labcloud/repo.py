@@ -341,6 +341,53 @@ def reclaim_stale_jobs(
     ).fetchall()
 
 
+def add_ssh_key(
+    conn: sqlite3.Connection,
+    *,
+    user_id: int,
+    name: str,
+    pubkey: str,
+    fingerprint: str,
+    now: int | None = None,
+) -> int:
+    """Store a public key for a user and return its id. The caller commits."""
+    try:
+        cursor = conn.execute(
+            "INSERT INTO ssh_keys (user_id, name, pubkey, fingerprint, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (user_id, name, pubkey, fingerprint, _now(now)),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateKey("key already added") from exc
+    return cursor.lastrowid
+
+
+def list_ssh_keys(conn: sqlite3.Connection, user_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM ssh_keys WHERE user_id = ? ORDER BY id", (user_id,)
+    ).fetchall()
+
+
+def get_ssh_keys_by_ids(
+    conn: sqlite3.Connection, user_id: int, key_ids: list[int]
+) -> list[sqlite3.Row]:
+    if not key_ids:
+        return []
+    marks = _placeholders(key_ids)
+    return conn.execute(
+        f"SELECT * FROM ssh_keys WHERE user_id = ? AND id IN ({marks}) ORDER BY id",
+        (user_id, *key_ids),
+    ).fetchall()
+
+
+def delete_ssh_key(conn: sqlite3.Connection, *, user_id: int, key_id: int) -> None:
+    cursor = conn.execute(
+        "DELETE FROM ssh_keys WHERE id = ? AND user_id = ?", (key_id, user_id)
+    )
+    if cursor.rowcount == 0:
+        raise NotFound(f"key {key_id} not found")
+
+
 def add_audit(
     conn: sqlite3.Connection,
     user_id: int | None,

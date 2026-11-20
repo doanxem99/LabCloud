@@ -40,6 +40,7 @@ from labcloud.validate import (
     resolve_size,
     size_options,
     validate_dev,
+    validate_key_name,
     validate_machine_name,
     validate_username,
 )
@@ -344,6 +345,80 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response, settings, user["id"], new_csrf_token(), epoch
         )
         return response
+
+    def keys_page(
+        request: Request,
+        user: sqlite3.Row,
+        conn: sqlite3.Connection,
+        *,
+        error: str | None = None,
+        status_code: int = 200,
+    ):
+        rows = [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "fingerprint": row["fingerprint"],
+                "created": _created_label(row["created_at"]),
+            }
+            for row in repo.list_ssh_keys(conn, user["id"])
+        ]
+        return templates.TemplateResponse(
+            request,
+            "account_keys.html",
+            {
+                "user": user,
+                "page_title": "SSH keys",
+                "keys": rows,
+                "error": error,
+            },
+            status_code=status_code,
+        )
+
+    @app.get("/account/keys")
+    def account_keys(
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        return keys_page(request, user, conn)
+
+    @app.post("/account/keys")
+    def account_keys_add(
+        request: Request,
+        name: str = Form(""),
+        pubkey: str = Form(""),
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        try:
+            line, fingerprint = normalize_pubkey(pubkey.strip())
+            repo.add_ssh_key(
+                conn,
+                user_id=user["id"],
+                name=validate_key_name(name),
+                pubkey=line,
+                fingerprint=fingerprint,
+            )
+        except (ValueError, repo.DuplicateKey) as exc:
+            return keys_page(request, user, conn, error=str(exc), status_code=400)
+        add_audit(conn, user["id"], "key_add")
+        return RedirectResponse("/account/keys", status_code=303)
+
+    @app.post("/account/keys/{key_id}/delete")
+    def account_keys_delete(
+        key_id: int,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        try:
+            repo.delete_ssh_key(conn, user_id=user["id"], key_id=key_id)
+        except repo.NotFound:
+            raise HTTPException(status_code=404, detail="key not found") from None
+        add_audit(conn, user["id"], "key_delete")
+        return RedirectResponse("/account/keys", status_code=303)
 
     @app.get("/machines")
     def machines(
