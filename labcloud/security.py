@@ -1,4 +1,5 @@
 import secrets
+import string
 import time
 
 from argon2 import PasswordHasher
@@ -8,6 +9,12 @@ from itsdangerous import BadSignature, SignatureExpired, TimestampSigner, URLSaf
 SESSION_MAX_AGE_S = 86400
 SESSION_SALT = "labcloud-session"
 MIN_PASSWORD_LEN = 12
+OTP_LENGTH = 20
+OTP_ALPHABET = string.ascii_letters + string.digits
+
+
+def generate_one_time_password(length: int = OTP_LENGTH) -> str:
+    return "".join(secrets.choice(OTP_ALPHABET) for _ in range(length))
 
 _hasher = PasswordHasher()
 

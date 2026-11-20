@@ -45,6 +45,14 @@ class NoFreePort(Exception):
     """Every SSH host port is taken."""
 
 
+class DuplicateUser(Exception):
+    """The username is already taken."""
+
+
+class DuplicateKey(Exception):
+    """This account already has a key with the same fingerprint."""
+
+
 class NotFound(Exception):
     """The requested row does not exist or is already closed."""
 
@@ -67,11 +75,27 @@ def create_user(
     password_hash: str,
     role: str = "user",
     now: int | None = None,
+    *,
+    must_change_password: bool = False,
 ) -> int:
-    cursor = conn.execute(
-        "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
-        (username, password_hash, role, _now(now)),
-    )
+    """Insert a user and return its id. The caller commits.
+
+    Raises DuplicateUser when the username is taken.
+    """
+    try:
+        cursor = conn.execute(
+            "INSERT INTO users (username, password_hash, role, must_change_password,"
+            " created_at) VALUES (?, ?, ?, ?, ?)",
+            (
+                username,
+                password_hash,
+                role,
+                1 if must_change_password else 0,
+                _now(now),
+            ),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateUser(f"user {username!r} already exists") from exc
     return cursor.lastrowid
 
 

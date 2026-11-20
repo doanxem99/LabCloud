@@ -30,6 +30,7 @@ from labcloud.security import (
     LoginLimiter,
     decode_session,
     encode_session,
+    generate_one_time_password,
     hash_password,
     new_csrf_token,
     verify_password,
@@ -40,6 +41,7 @@ from labcloud.validate import (
     size_options,
     validate_dev,
     validate_machine_name,
+    validate_username,
 )
 
 COOKIE_NAME = "labcloud_session"
@@ -191,7 +193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 user = get_user(conn, data["uid"])
             finally:
                 conn.close()
-            if user is not None:
+            if user is not None and data["epoch"] == user["session_epoch"]:
                 request.state.user = user
                 request.state.csrf = data["csrf"]
                 path = request.url.path
@@ -585,6 +587,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         conn = connect(settings.db_path)
         try:
             user = get_user(conn, data["uid"]) if data is not None else None
+            if user is not None and data["epoch"] != user["session_epoch"]:
+                user = None
             machine = repo.get_machine(conn, machine_id) if user is not None else None
             if user is None:
                 reject = 4401
@@ -692,16 +696,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             f" <code>{html.escape(fingerprint)}</code></span>"
         )
 
-    @app.get("/admin/users")
-    def admin_users(
+    def users_page(
         request: Request,
-        user: sqlite3.Row = Depends(admin_required),
-        conn: sqlite3.Connection = Depends(db_conn),
+        user: sqlite3.Row,
+        conn: sqlite3.Connection,
+        *,
+        created_credentials: dict[str, str] | None = None,
+        error: str | None = None,
+        status_code: int = 200,
     ):
         rows = [
             {
+                "id": row["id"],
                 "username": row["username"],
                 "role": row["role"],
+                "must_change_password": row["must_change_password"],
                 "machines": repo.machine_count_for_user(conn, row["id"]),
             }
             for row in repo.list_users(conn)
@@ -709,7 +718,84 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "admin_users.html",
-            {"user": user, "page_title": "Users", "users": rows},
+            {
+                "user": user,
+                "page_title": "Users",
+                "users": rows,
+                "created_credentials": created_credentials,
+                "error": error,
+            },
+            status_code=status_code,
+        )
+
+    @app.get("/admin/users")
+    def admin_users(
+        request: Request,
+        user: sqlite3.Row = Depends(admin_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        return users_page(request, user, conn)
+
+    @app.post("/admin/users")
+    def admin_create_user(
+        request: Request,
+        username: str = Form(""),
+        user: sqlite3.Row = Depends(admin_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        try:
+            clean = validate_username(username.strip())
+        except ValueError as exc:
+            return users_page(
+                request, user, conn, error=str(exc), status_code=400
+            )
+        otp = generate_one_time_password()
+        try:
+            repo.create_user(
+                conn,
+                clean,
+                hash_password(otp),
+                role="user",
+                must_change_password=True,
+            )
+        except repo.DuplicateUser:
+            return users_page(
+                request,
+                user,
+                conn,
+                error=f"User {clean} already exists.",
+                status_code=400,
+            )
+        add_audit(conn, user["id"], "user_create")
+        return users_page(
+            request,
+            user,
+            conn,
+            created_credentials={"username": clean, "password": otp},
+        )
+
+    @app.post("/admin/users/{target_id}/reset-password")
+    def admin_reset_password(
+        request: Request,
+        target_id: int,
+        user: sqlite3.Row = Depends(admin_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        target = repo.get_user(conn, target_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="user not found")
+        otp = generate_one_time_password()
+        repo.update_user_password(
+            conn, target_id, hash_password(otp), must_change=True
+        )
+        add_audit(conn, user["id"], "password_reset")
+        return users_page(
+            request,
+            user,
+            conn,
+            created_credentials={"username": target["username"], "password": otp},
         )
 
     return app

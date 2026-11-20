@@ -199,3 +199,102 @@ def test_cookie_secure_follows_settings(settings, conn, seeded_user):
     with TestClient(create_app(settings), base_url="https://labcloud.tailnet.ts.net") as c:
         r = login(c, "admin")
         assert "secure" in r.headers["set-cookie"].lower()
+
+
+def test_old_session_cookie_rejected_after_epoch_bump(settings, conn, normal_user):
+    from fastapi.testclient import TestClient
+
+    with TestClient(create_app(settings)) as client_a, TestClient(
+        create_app(settings)
+    ) as client_b:
+        login(client_a, "alice")
+        login(client_b, "alice")
+        assert client_a.get("/machines").status_code == 200
+        assert client_b.get("/machines").status_code == 200
+
+        token_a = csrf(client_a)
+        r = client_a.post(
+            "/account/password",
+            data={
+                "current_password": "test-pass",
+                "new_password": "brand-new-password-123",
+                "confirm_password": "brand-new-password-123",
+                "csrf": token_a,
+            },
+            follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert client_a.get("/machines").status_code == 200
+        r_b = client_b.get("/machines", follow_redirects=False)
+        assert r_b.status_code == 303 and r_b.headers["location"] == "/login"
+
+
+def test_admin_creates_user_with_20_char_otp_and_resets_password(
+    settings, conn, seeded_user
+):
+    from fastapi.testclient import TestClient
+    from labcloud.repo import get_user_by_username
+
+    with TestClient(create_app(settings)) as admin_client, TestClient(
+        create_app(settings)
+    ) as user_client:
+        login(admin_client, "admin")
+        r = admin_client.post(
+            "/admin/users",
+            data={"username": "bob", "csrf": csrf(admin_client)},
+        )
+        assert r.status_code == 200
+        match = re.search(r'data-one-time-password="([A-Za-z0-9]{20})"', r.text)
+        assert match is not None
+        otp1 = match.group(1)
+
+        bob = get_user_by_username(conn, "bob")
+        assert bob["must_change_password"] == 1 and bob["session_epoch"] == 0
+
+        login_r = login(user_client, "bob", otp1)
+        assert login_r.headers["location"] == "/account/password"
+        pw_page = user_client.get("/account/password").text
+        bob_csrf = re.search(r'name="csrf" value="([^"]+)"', pw_page).group(1)
+        user_client.post(
+            "/account/password",
+            data={
+                "new_password": "bobs-chosen-password-1",
+                "confirm_password": "bobs-chosen-password-1",
+                "csrf": bob_csrf,
+            },
+        )
+        assert user_client.get("/machines").status_code == 200
+
+        reset_r = admin_client.post(
+            f"/admin/users/{bob['id']}/reset-password",
+            data={"csrf": csrf(admin_client)},
+        )
+        assert reset_r.status_code == 200
+        match2 = re.search(r'data-one-time-password="([A-Za-z0-9]{20})"', reset_r.text)
+        assert match2 is not None
+        otp2 = match2.group(1)
+        assert otp2 != otp1
+
+        bob_after = get_user_by_username(conn, "bob")
+        assert bob_after["must_change_password"] == 1
+        assert bob_after["session_epoch"] == 2
+
+        assert (
+            user_client.get("/machines", follow_redirects=False).headers["location"]
+            == "/login"
+        )
+
+
+def test_normal_user_cannot_create_or_reset_users(client, seeded_user, normal_user):
+    login(client, "alice")
+    token = csrf(client)
+    assert (
+        client.post("/admin/users", data={"username": "eve", "csrf": token}).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/admin/users/{seeded_user}/reset-password", data={"csrf": token}
+        ).status_code
+        == 403
+    )
