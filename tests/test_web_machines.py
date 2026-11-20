@@ -277,3 +277,81 @@ def test_user_quota_two_machines_and_global_8gb_ram_enforced(
     assert _create(client, name="desk-1", size="desktop").status_code == 303
     over_ram = _create(client, name="desk-2", size="desktop")
     assert over_ram.status_code == 400 and "Quota reached" in over_ram.text
+
+
+def test_machine_detail_ssh_command_uses_ssh_host_or_localhost_warning(
+    settings, conn, seeded_user, machine_id
+):
+    from fastapi.testclient import TestClient
+
+    from labcloud.web.app import create_app
+
+    with TestClient(create_app(settings)) as c:
+        login(c, "admin")
+        html = c.get(f"/machines/{machine_id}").text
+        assert "ssh -i &lt;your-key&gt; dev@localhost -p 2201" in html or (
+            "ssh -i <your-key> dev@localhost -p 2201" in html
+        )
+        assert "only works on the host" in html
+
+    settings.ssh_host = "labcloud-laptop.tailnet.ts.net"
+    with TestClient(create_app(settings)) as c:
+        login(c, "admin")
+        html = c.get(f"/machines/{machine_id}").text
+        assert "dev@labcloud-laptop.tailnet.ts.net -p 2201" in html
+        assert "only works on the host" not in html
+
+
+def test_audit_records_login_password_key_machine_and_console_events(
+    client, seeded_user, normal_user, conn
+):
+    from labcloud.repo import set_machine
+
+    login(client, "alice")
+    client.post(
+        "/account/password",
+        data={
+            "current_password": "test-pass",
+            "new_password": "alice-new-password-123",
+            "confirm_password": "alice-new-password-123",
+            "csrf": csrf(client),
+        },
+    )
+    client.post(
+        "/account/keys",
+        data={"name": "k1", "pubkey": TEST_PUBKEY, "csrf": csrf(client)},
+    )
+    key_id = conn.execute(
+        "SELECT id FROM ssh_keys WHERE user_id = ?", (normal_user,)
+    ).fetchone()["id"]
+    r = client.post(
+        "/machines",
+        data={
+            "name": "alice-vm",
+            "size": "small",
+            "key_ids": [str(key_id)],
+            "csrf": csrf(client),
+        },
+        follow_redirects=False,
+    )
+    mid = int(r.headers["location"].rsplit("/", 1)[1])
+    set_machine(conn, mid, "running", 0, vnc_port=5907)
+    assert client.get(f"/machines/{mid}/console").status_code == 200
+    client.post(f"/account/keys/{key_id}/delete", data={"csrf": csrf(client)})
+    client.post(f"/machines/{mid}/delete", data={"csrf": csrf(client)})
+
+    actions = [
+        row["action"]
+        for row in conn.execute(
+            "SELECT action FROM audit WHERE user_id = ? ORDER BY id", (normal_user,)
+        ).fetchall()
+    ]
+    assert actions == [
+        "login",
+        "password_change",
+        "key_add",
+        "create",
+        "console_open",
+        "key_delete",
+        "delete",
+    ]

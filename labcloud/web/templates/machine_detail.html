@@ -55,6 +55,9 @@
   </div>
   {% if ssh_command %}
   <pre class="command"><code>{{ ssh_command }}</code></pre>
+  {% if ssh_host_warning %}
+  <p class="callout">ssh_host is not configured; this localhost command only works on the host.</p>
+  {% endif %}
   <p class="hint">Run this from the computer that holds the private key for the
     fingerprint above.</p>
   {% else %}

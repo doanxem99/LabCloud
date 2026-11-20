@@ -597,8 +597,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             " WHERE machine_id = ? AND state = 'firing' ORDER BY id",
             (machine_id,),
         ).fetchall()
+        ssh_host = settings.ssh_host or "localhost"
         ssh_command = (
-            f"ssh -i <your-key> {machine['ssh_user']}@localhost"
+            f"ssh -i <your-key> {machine['ssh_user']}@{ssh_host}"
             f" -p {machine['ssh_port']}"
             if machine["ssh_port"] is not None
             else ""
@@ -614,6 +615,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "created": _created_label(machine["created_at"]),
                 "extra_ports": _extra_ports(machine),
                 "ssh_command": ssh_command,
+                "ssh_host_warning": not bool(settings.ssh_host),
                 "alerts": alerts,
                 "is_admin": user["role"] == "admin",
                 "owner": owner["username"] if owner is not None else "unknown",
