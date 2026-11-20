@@ -128,6 +128,7 @@ def _new_form_response(
             "page_title": "New machine",
             "sizes": size_options(desktop_ready),
             "values": values or _form_values(),
+            "ssh_keys": repo.list_ssh_keys(conn, user["id"]),
             "error": error,
         },
         status_code=status_code,
@@ -475,6 +476,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         disk_gb: str = Form(""),
         ports: str = Form(""),
         pubkey: str = Form(""),
+        key_ids: list[str] = Form([]),
         user: sqlite3.Row = Depends(login_required),
         conn: sqlite3.Connection = Depends(db_conn),
         _csrf: None = Depends(verify_csrf),
@@ -506,7 +508,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if size == "desktop" and repo.get_meta(conn, "desktop_image_ready") != "1":
                     raise ValueError("desktop size is not available")
                 image = "desktop" if size == "desktop" else "base"
-            key_line, fingerprint = normalize_pubkey(pubkey.strip())
+            selected = [int(k) for k in key_ids if k.strip().isdigit()]
+            if selected:
+                rows = repo.get_ssh_keys_by_ids(conn, user["id"], selected)
+                if len(rows) != len(set(selected)):
+                    raise ValueError("Select from your own saved SSH keys")
+                key_line = rows[0]["pubkey"]
+                authorized_keys = [row["pubkey"] for row in rows]
+                fingerprint = ", ".join(row["fingerprint"] for row in rows)
+            elif pubkey.strip():
+                key_line, fingerprint = normalize_pubkey(pubkey.strip())
+                authorized_keys = [key_line]
+            else:
+                raise ValueError("Select at least one SSH key")
             machine_id, _job_id = repo.create_machine(
                 conn,
                 owner_id=user["id"],
@@ -514,6 +528,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 size=machine_size,
                 pubkey=key_line,
                 fingerprint=fingerprint,
+                authorized_keys=authorized_keys,
                 ports=port_list,
                 ssh_user=user["username"],
                 now=int(time.time()),

@@ -285,3 +285,28 @@ def test_reconcile_restarted_domain_records_new_vnc_port(
     assert driver.started == 1
     assert row["state"] == "running" and row["vnc_port"] == 5909
 
+
+def test_create_uses_authorized_keys_list_and_falls_back_to_legacy_pubkey(
+    conn, settings, user_id, fake_storage
+):
+    import json
+
+    k2 = (
+        "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJFm"
+        "On5f27S5peHzAfxaeHqxPWfizOFw1ipwEge9bzwsSt5dZ0VVFK9KLJtouAuqSRSqZIIUAT9kympW"
+        "kUTKcg8= k2"
+    )
+    mid, _ = make_machine(conn, user_id, "multi-key")
+    conn.execute(
+        "UPDATE machines SET authorized_keys = ? WHERE id = ?",
+        (json.dumps([TEST_PUBKEY, k2]), mid),
+    )
+    Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True).run_once()
+    assert TEST_PUBKEY in fake_storage["user_data"][0]
+    assert k2 in fake_storage["user_data"][0]
+
+    mid2, _ = make_machine(conn, user_id, "legacy-key")
+    conn.execute("UPDATE machines SET authorized_keys = NULL WHERE id = ?", (mid2,))
+    Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True).run_once()
+    assert TEST_PUBKEY in fake_storage["user_data"][1]
+

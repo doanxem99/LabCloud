@@ -174,6 +174,7 @@ def create_machine(
     size: MachineSize,
     pubkey: str,
     fingerprint: str,
+    authorized_keys: list[str] | None = None,
     ports: list[int],
     ssh_user: str,
     now: int,
@@ -202,9 +203,9 @@ def create_machine(
             )
         machine_id = conn.execute(
             "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, image,"
-            " ssh_port, ssh_user, pubkey, pubkey_fingerprint, extra_ports, domain_uuid,"
-            " autostart, created_at)"
-            " VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            " ssh_port, ssh_user, pubkey, authorized_keys, pubkey_fingerprint, extra_ports,"
+            " domain_uuid, autostart, created_at)"
+            " VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
             (
                 owner_id,
                 name,
@@ -215,6 +216,7 @@ def create_machine(
                 ssh_port,
                 ssh_user,
                 pubkey,
+                json.dumps(authorized_keys if authorized_keys is not None else [pubkey]),
                 fingerprint,
                 json.dumps(ports),
                 str(uuid.uuid4()),

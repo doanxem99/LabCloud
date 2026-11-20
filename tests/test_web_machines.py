@@ -189,3 +189,74 @@ def test_admin_users_page_lists_counts(client, seeded_user, machine_id):
     login(client, "admin")
     page = client.get("/admin/users").text
     assert "user" in page and "admin" in page and "role" in page.lower()
+
+
+def test_create_machine_with_selected_keys_snapshots_authorized_keys(
+    client, normal_user, conn
+):
+    import json
+
+    from labcloud.keys import normalize_pubkey
+    from labcloud.repo import add_ssh_key, delete_ssh_key
+
+    k2_raw = (
+        "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJFm"
+        "On5f27S5peHzAfxaeHqxPWfizOFw1ipwEge9bzwsSt5dZ0VVFK9KLJtouAuqSRSqZIIUAT9kympW"
+        "kUTKcg8= carol@pc"
+    )
+    l1, fp1 = normalize_pubkey(TEST_PUBKEY)
+    l2, fp2 = normalize_pubkey(k2_raw)
+    id1 = add_ssh_key(conn, user_id=normal_user, name="Key1", pubkey=l1, fingerprint=fp1)
+    id2 = add_ssh_key(conn, user_id=normal_user, name="Key2", pubkey=l2, fingerprint=fp2)
+
+    login(client, "alice")
+    form_html = client.get("/machines/new").text
+    assert "Key1" in form_html and fp1 in form_html
+
+    r = client.post(
+        "/machines",
+        data={
+            "name": "alice-box",
+            "size": "small",
+            "key_ids": [str(id1), str(id2)],
+            "csrf": csrf(client),
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    mid = int(r.headers["location"].rsplit("/", 1)[1])
+
+    delete_ssh_key(conn, user_id=normal_user, key_id=id1)
+    row = get_machine(conn, mid)
+    assert json.loads(row["authorized_keys"]) == [l1, l2]
+    assert row["pubkey"] == l1
+
+
+def test_create_requires_at_least_one_key_and_forbids_other_users_key(
+    client, seeded_user, normal_user, conn
+):
+    from labcloud.keys import normalize_pubkey
+    from labcloud.repo import add_ssh_key
+
+    l1, fp1 = normalize_pubkey(TEST_PUBKEY)
+    admin_key_id = add_ssh_key(
+        conn, user_id=seeded_user, name="AdminKey", pubkey=l1, fingerprint=fp1
+    )
+
+    login(client, "alice")
+    no_key = client.post(
+        "/machines",
+        data={"name": "alice-box", "size": "small", "csrf": csrf(client)},
+    )
+    assert no_key.status_code == 400 and "at least one ssh key" in no_key.text.lower()
+
+    foreign_key = client.post(
+        "/machines",
+        data={
+            "name": "alice-box",
+            "size": "small",
+            "key_ids": [str(admin_key_id)],
+            "csrf": csrf(client),
+        },
+    )
+    assert foreign_key.status_code == 400

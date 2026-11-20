@@ -67,9 +67,28 @@
     <p class="hint">vCPU 1 to 4, RAM 512 to 6144 MB, disk 8 to 40 GB.</p>
   </fieldset>
 
+  <fieldset class="field">
+    <legend>SSH keys</legend>
+    {% if ssh_keys %}
+    <div class="key-options">
+      {% for key in ssh_keys %}
+      <label class="check">
+        <input type="checkbox" name="key_ids" value="{{ key.id }}">
+        <span>{{ key.name }} <code>{{ key.fingerprint }}</code></span>
+      </label>
+      {% endfor %}
+    </div>
+    <p class="hint">Selected keys are installed on the machine. Manage them at
+      <a href="/account/keys">SSH keys</a>. You can also paste a one-off key below.</p>
+    {% else %}
+    <p class="hint">No saved keys yet. Add one at <a href="/account/keys">SSH keys</a>,
+      or paste a one-off public key below.</p>
+    {% endif %}
+  </fieldset>
+
   <div class="field">
     <label for="pubkey">Public key</label>
-    <textarea id="pubkey" name="pubkey" rows="3" required autocomplete="off"
+    <textarea id="pubkey" name="pubkey" rows="3" autocomplete="off"
               spellcheck="false"
               hx-post="/keys/preview"
               hx-trigger="change delay:400ms"
