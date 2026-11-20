@@ -37,6 +37,8 @@ class Settings:
     job_poll_interval_s: int = DEFAULT_JOB_POLL_INTERVAL_S
     poll_interval_s: int = DEFAULT_POLL_INTERVAL_S
     alert_repeat_s: int = DEFAULT_ALERT_REPEAT_S
+    ssh_host: str = ""
+    cookie_secure: bool = False
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -53,6 +55,7 @@ def load_settings(path: Path | None = None) -> Settings:
     telegram = data.get("telegram", {})
     quota = data.get("quota", {})
     timing = data.get("timing", {})
+    network = data.get("network", {})
 
     secret = web.get("session_secret", "")
     if not secret:
@@ -78,4 +81,6 @@ def load_settings(path: Path | None = None) -> Settings:
         ),
         poll_interval_s=int(timing.get("poll_interval_s", DEFAULT_POLL_INTERVAL_S)),
         alert_repeat_s=int(timing.get("alert_repeat_s", DEFAULT_ALERT_REPEAT_S)),
+        ssh_host=str(network.get("ssh_host", "")).strip(),
+        cookie_secure=bool(network.get("cookie_secure", False)),
     )

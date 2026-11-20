@@ -9,6 +9,17 @@ from labcloud.db import connect, init_db
 from labcloud.log import JsonFormatter, configure_logging
 
 
+PHASE1_USERS = """
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    created_at INTEGER NOT NULL
+)
+"""
+
+
 PHASE1_MACHINES = """
 CREATE TABLE machines (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -159,3 +170,51 @@ def test_shared_fixtures_are_wired(conn, settings, user_id, machine_id):
         "SELECT kind, state FROM jobs WHERE machine_id = ?", (machine_id,)
     ).fetchone()
     assert (job["kind"], job["state"]) == ("create", "queued")
+
+
+def test_migration_adds_phase2_users_machines_and_ssh_keys(tmp_path):
+    conn = connect(tmp_path / "phase1.db")
+    conn.execute(PHASE1_USERS)
+    conn.execute(PHASE1_MACHINES)
+    conn.execute(
+        "INSERT INTO users (id, username, password_hash, role, created_at)"
+        " VALUES (1, 'admin', 'h', 'admin', 0)"
+    )
+    insert_machine(conn, 1, "old-vm")
+
+    init_db(conn)
+    init_db(conn)  # idempotent on second run
+
+    ucols = columns(conn, "users")
+    assert {"must_change_password", "session_epoch"} <= ucols.keys()
+    user = conn.execute(
+        "SELECT must_change_password, session_epoch FROM users WHERE id = 1"
+    ).fetchone()
+    assert (user["must_change_password"], user["session_epoch"]) == (0, 0)
+
+    mcols = columns(conn, "machines")
+    assert "authorized_keys" in mcols
+    old_vm = conn.execute(
+        "SELECT authorized_keys, pubkey FROM machines WHERE name = 'old-vm'"
+    ).fetchone()
+    assert old_vm["authorized_keys"] is None and old_vm["pubkey"] == "k"
+
+    kcols = columns(conn, "ssh_keys")
+    assert {"id", "user_id", "name", "pubkey", "fingerprint", "created_at"} <= kcols.keys()
+    assert "idx_ssh_keys_user" in indexes(conn, "ssh_keys")
+
+
+def test_network_settings_defaults_and_toml(tmp_path):
+    s_default = load_settings(write_config(tmp_path))
+    assert s_default.ssh_host == ""
+    assert s_default.cookie_secure is False
+
+    cfg = tmp_path / "net.toml"
+    cfg.write_text(
+        '[web]\nsession_secret = "x"\n'
+        '[network]\nssh_host = "labcloud-laptop.tailnet.ts.net"\ncookie_secure = true\n',
+        encoding="utf-8",
+    )
+    s_net = load_settings(cfg)
+    assert s_net.ssh_host == "labcloud-laptop.tailnet.ts.net"
+    assert s_net.cookie_secure is True
