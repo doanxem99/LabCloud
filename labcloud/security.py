@@ -7,6 +7,7 @@ from itsdangerous import BadSignature, SignatureExpired, TimestampSigner, URLSaf
 
 SESSION_MAX_AGE_S = 86400
 SESSION_SALT = "labcloud-session"
+MIN_PASSWORD_LEN = 12
 
 _hasher = PasswordHasher()
 
@@ -35,8 +36,15 @@ def _serializer(secret: str, now: int | None):
     return URLSafeTimedSerializer(secret, salt=SESSION_SALT, signer=_Signer)
 
 
-def encode_session(secret: str, user_id: int, csrf: str, now: int | None = None) -> str:
-    return _serializer(secret, now).dumps({"uid": user_id, "csrf": csrf})
+def encode_session(
+    secret: str,
+    user_id: int,
+    csrf: str,
+    now: int | None = None,
+    *,
+    epoch: int = 0,
+) -> str:
+    return _serializer(secret, now).dumps({"uid": user_id, "csrf": csrf, "epoch": epoch})
 
 
 def decode_session(
@@ -51,7 +59,10 @@ def decode_session(
         return None
     if not isinstance(data, dict) or "uid" not in data or "csrf" not in data:
         return None
-    return {"uid": data["uid"], "csrf": data["csrf"]}
+    epoch = data.get("epoch", 0)
+    if not isinstance(epoch, int):
+        return None
+    return {"uid": data["uid"], "csrf": data["csrf"], "epoch": epoch}
 
 
 class LoginLimiter:

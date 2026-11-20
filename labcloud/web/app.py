@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, WebSocket
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.websockets import WebSocketState
@@ -25,6 +25,7 @@ from labcloud.keys import normalize_pubkey
 from labcloud.log import configure_logging
 from labcloud.repo import add_audit, get_user, get_user_by_username
 from labcloud.security import (
+    MIN_PASSWORD_LEN,
     SESSION_MAX_AGE_S,
     LoginLimiter,
     decode_session,
@@ -152,6 +153,23 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _set_session_cookie(
+    response: Response,
+    settings: Settings,
+    user_id: int,
+    csrf: str,
+    epoch: int,
+) -> None:
+    response.set_cookie(
+        COOKIE_NAME,
+        encode_session(settings.session_secret, user_id, csrf, epoch=epoch),
+        max_age=SESSION_MAX_AGE_S,
+        httponly=True,
+        samesite="lax",
+        secure=settings.cookie_secure,
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging("web")
     settings = settings or load_settings()
@@ -176,6 +194,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if user is not None:
                 request.state.user = user
                 request.state.csrf = data["csrf"]
+                path = request.url.path
+                if (
+                    user["must_change_password"]
+                    and path not in ("/account/password", "/logout")
+                    and not path.startswith("/static/")
+                ):
+                    return RedirectResponse("/account/password", status_code=303)
         response = await call_next(request)
         user = request.state.user
         log.info(
@@ -241,16 +266,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         limiter.reset(key)
         csrf = new_csrf_token()
-        token = encode_session(settings.session_secret, user["id"], csrf)
         add_audit(conn, user["id"], "login")
-        response = RedirectResponse("/machines", status_code=303)
-        response.set_cookie(
-            COOKIE_NAME,
-            token,
-            max_age=SESSION_MAX_AGE_S,
-            httponly=True,
-            samesite="lax",
-            secure=False,
+        target = "/account/password" if user["must_change_password"] else "/machines"
+        response = RedirectResponse(target, status_code=303)
+        _set_session_cookie(
+            response, settings, user["id"], csrf, user["session_epoch"]
         )
         return response
 
@@ -261,6 +281,66 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ):
         response = RedirectResponse(LOGIN_URL, status_code=303)
         response.delete_cookie(COOKIE_NAME)
+        return response
+
+    def password_page(
+        request: Request,
+        user: sqlite3.Row,
+        *,
+        error: str | None = None,
+        status_code: int = 200,
+    ):
+        return templates.TemplateResponse(
+            request,
+            "account_password.html",
+            {
+                "user": user,
+                "page_title": "Password",
+                "forced": bool(user["must_change_password"]),
+                "error": error,
+            },
+            status_code=status_code,
+        )
+
+    @app.get("/account/password")
+    def account_password(
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+    ):
+        return password_page(request, user)
+
+    @app.post("/account/password")
+    def account_password_submit(
+        request: Request,
+        current_password: str = Form(""),
+        new_password: str = Form(""),
+        confirm_password: str = Form(""),
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        forced = bool(user["must_change_password"])
+        if not forced and not verify_password(current_password, user["password_hash"]):
+            error = "Current password is incorrect."
+        elif len(new_password) < MIN_PASSWORD_LEN:
+            error = f"New password must be at least {MIN_PASSWORD_LEN} characters."
+        elif new_password != confirm_password:
+            error = "The new passwords do not match."
+        elif verify_password(new_password, user["password_hash"]):
+            error = "New password must differ from the current password."
+        else:
+            error = None
+        if error is not None:
+            return password_page(request, user, error=error, status_code=400)
+
+        epoch = repo.update_user_password(
+            conn, user["id"], hash_password(new_password)
+        )
+        add_audit(conn, user["id"], "password_change")
+        response = RedirectResponse("/machines", status_code=303)
+        _set_session_cookie(
+            response, settings, user["id"], new_csrf_token(), epoch
+        )
         return response
 
     @app.get("/machines")

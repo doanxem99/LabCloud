@@ -79,6 +79,30 @@ def get_user_by_username(conn: sqlite3.Connection, username: str) -> sqlite3.Row
     return conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
 
 
+def update_user_password(
+    conn: sqlite3.Connection,
+    user_id: int,
+    password_hash: str,
+    *,
+    must_change: bool = False,
+) -> int:
+    """Set a new password hash, bump the session epoch and return the new epoch.
+
+    The caller commits. Bumping the epoch invalidates every cookie minted
+    before the change.
+    """
+    row = conn.execute(
+        "UPDATE users"
+        " SET password_hash = ?, must_change_password = ?, session_epoch = session_epoch + 1"
+        " WHERE id = ?"
+        " RETURNING session_epoch",
+        (password_hash, 1 if must_change else 0, user_id),
+    ).fetchone()
+    if row is None:
+        raise NotFound(f"user {user_id} not found")
+    return row["session_epoch"]
+
+
 def get_user(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 
