@@ -47,12 +47,30 @@ Spec: `docs/superpowers/specs/2026-11-20-phase2-laptop-tailscale-design.md`
 
 ## Verification
 
-- `cd ~/programming/project/LabCloud && .venv/bin/pytest -q`
-- `bash -n scripts/backup.sh scripts/install.sh`
-- Expected: all tests pass; both `bash -n` exit 0.
+- `cd ~/programming/project/LabCloud && .venv/bin/pytest -q` -> `331 passed, 1 warning`
+- `bash -n scripts/install.sh scripts/backup.sh` -> exit 0, no output
+- `shellcheck scripts/install.sh scripts/backup.sh` -> exit 0
+
+## Review outcome (independent, kimi-k3.1-pro)
+
+One P0 and three P1 findings, all fixed in `48abd4d`:
+
+- P0 WebSocket skipped the forced-password gate. Fixed: reject `must_change_password` before consuming a console token; test asserts the token stays unused.
+- P1 `install.sh` widened backup archive modes through the recursive chmod. Fixed: backups reset to 0750, archives to 0600.
+- P1 README ACL used an undeclared host alias. Fixed: `hosts` map with the tailnet IP.
+- P1 README allowed `test*` accounts and used a `sqlite3` CLI the installer lacks. Fixed: require none, read users through the venv.
+
+P2 fixes included: `no-store` on one-time password pages, workable restore steps, corrected known limits, negative exposure test.
+
+Deferred P2, accepted:
+
+- `test_backup.py` exercises an offline database, not a live WAL connection with a concurrent writer.
+- Negative authorization tests assert status codes rather than unchanged rows.
+- Machine create form does not re-check selected SSH keys after a validation error.
 
 ## Accepted risks
 
-- Host gate tests (Serve proxies the console WebSocket, a tailnet peer reaches a WSL listener on 2201) need root and a Tailscale install. They remain manual user steps.
+- Host gate tests (Serve proxies the console WebSocket, a tailnet peer reaches a WSL listener on 2201) need root and a Tailscale install. They remain manual user steps in `README.md`.
 - `machines.authorized_keys` is a JSON snapshot; deleting a key later does not touch existing machines.
 - Password reset invalidates sessions through `session_epoch`, not a session table.
+- `shortcut:` the desktop e2e pixel check still relies on a lit-pixel bar; the XFCE session check follows it.

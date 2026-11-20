@@ -472,8 +472,8 @@ keys and settings survive.
 
 - One host, one WSL instance. No clustering, no multi-user host isolation.
 - The guest image is fixed to Ubuntu 24.04; there is no image catalog.
-- No snapshots, VM-disk backups, restore, or migration. Database and config are
-  backed up daily; VM disks are not.
+- No snapshots, VM-disk backups, VM restore, or migration. The database and
+  config are backed up daily and can be restored; VM disks are not.
 - The web UI is bound to `127.0.0.1` with no TLS of its own; remote access is
   tailnet-only through Tailscale Serve, which terminates TLS.
 - Linux guests only, no GPU passthrough, no Windows guests.
