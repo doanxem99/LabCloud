@@ -216,6 +216,9 @@ step "initialising the database"
         "$INSTALL_DIR/.venv/bin/python" -m labcloud.cli init-db
     chown -R "$ADMIN_USER:$ADMIN_USER" "$DATA_DIR"
     chmod -R g+rwX "$DATA_DIR"
+    # Backups hold a full config copy, so keep them out of the shared group.
+    chmod 0750 "$DATA_DIR/backups"
+    find "$DATA_DIR/backups" -maxdepth 1 -type f -name '*.tar.gz' -exec chmod 600 {} +
 
     admin_exists() {
         LABCLOUD_CONFIG="$CONFIG" "$RUNUSER" -u "$ADMIN_USER" -- \

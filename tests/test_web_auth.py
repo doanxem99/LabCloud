@@ -244,6 +244,7 @@ def test_admin_creates_user_with_20_char_otp_and_resets_password(
             data={"username": "bob", "csrf": csrf(admin_client)},
         )
         assert r.status_code == 200
+        assert r.headers["cache-control"] == "no-store"
         match = re.search(r'data-one-time-password="([A-Za-z0-9]{20})"', r.text)
         assert match is not None
         otp1 = match.group(1)
@@ -270,6 +271,7 @@ def test_admin_creates_user_with_20_char_otp_and_resets_password(
             data={"csrf": csrf(admin_client)},
         )
         assert reset_r.status_code == 200
+        assert reset_r.headers["cache-control"] == "no-store"
         match2 = re.search(r'data-one-time-password="([A-Za-z0-9]{20})"', reset_r.text)
         assert match2 is not None
         otp2 = match2.group(1)

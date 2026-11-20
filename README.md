@@ -319,6 +319,18 @@ curl -s -o /dev/null -w '%{http_code}\n' http://<tailnet-name>:2299/
 If either check fails, stop and revisit the design; the console and SSH paths
 depend on them.
 
+Confirm the negative case too. From a machine that is not on the tailnet, both
+of these must fail to connect:
+
+```bash
+curl -m 5 https://<tailnet-name>/ ; echo "exit=$?"
+curl -m 5 -o /dev/null -w '%{http_code}\n' http://<public-or-lan-ip>:2201/
+```
+
+The first must time out or refuse, and the second must not open a TCP connection.
+An SSH port answering from outside the tailnet means the WSL networking mode or
+the host firewall changed.
+
 ### Tailscale inside WSL
 
 Install Tailscale inside WSL, not on Windows. Windows Tailscale cannot reach WSL
@@ -359,11 +371,15 @@ sudo systemctl restart labcloud-web
 
 ### Tailnet ACL
 
-Restrict the tailnet to the admin and the two invitees. Example policy
-(`tailnet -> Access controls`):
+Restrict the tailnet to the admin and the two invitees. Find the node's tailnet
+address with `tailscale ip -4`, then declare it as a host alias; grants do not
+accept MagicDNS names directly. Example policy (`tailnet -> Access controls`):
 
 ```json
 {
+  "hosts": {
+    "labcloud-laptop": "100.101.102.103"
+  },
   "grants": [
     {
       "src": ["autogroup:admin", "user@example.com", "friend@example.com"],
@@ -399,13 +415,19 @@ not solved.
 
 1. Add the person to the tailnet; the free plan allows three users total, so the
    admin plus two invitees.
-2. Before inviting, confirm no test accounts sit in the production database:
+2. Before inviting, confirm the production database holds no known test accounts.
+   The demo accounts `test1`-`test3` share a documented password, so they must
+   never exist on a host that has invitees. The installer does not install a
+   `sqlite3` CLI, so read the list through the product venv:
 
 ```bash
-sudo sqlite3 /var/lib/labcloud/labcloud.db "SELECT username FROM users;"
+sudo /usr/sbin/runuser -u labcloud -- env LABCLOUD_CONFIG=/etc/labcloud/config.toml \
+  /opt/labcloud/.venv/bin/python -c \
+  'from labcloud.config import load_settings; from labcloud.db import connect; print([r["username"] for r in connect(load_settings().db_path).execute("SELECT username FROM users")])'
 ```
 
-   Remove any `test*` rows you did not create.
+   Require that the output lists only `admin` and the people you invited. Remove
+   any `test*` account before continuing.
 3. As admin, open **Users**, type a username, and press **Create user**. The app
    shows a 20-character one-time password once. Pass it to the person through a
    private channel.
@@ -426,8 +448,22 @@ systemctl list-timers labcloud-backup.timer
 sudo systemctl start labcloud-backup.service
 ```
 
-Restore by stopping the services, extracting the archive over
-`/var/lib/labcloud/` and `/etc/labcloud/config.toml`, then starting them again.
+Restore by stopping the services, extracting the archive into a staging
+directory, then installing the two files to their real paths:
+
+```bash
+sudo systemctl stop labcloud-web labcloud-provisioner labcloud-poller
+sudo install -d -m 0700 /var/lib/labcloud/restore
+sudo tar -C /var/lib/labcloud/restore -xzf /var/lib/labcloud/backups/<archive>.tar.gz
+sudo rm -f /var/lib/labcloud/labcloud.db /var/lib/labcloud/labcloud.db-wal /var/lib/labcloud/labcloud.db-shm
+sudo install -o labcloud -g labcloud -m 0640 /var/lib/labcloud/restore/labcloud.db /var/lib/labcloud/labcloud.db
+sudo install -o labcloud -g labcloud -m 0600 /var/lib/labcloud/restore/config.toml /etc/labcloud/config.toml
+sudo rm -rf /var/lib/labcloud/restore
+sudo systemctl start labcloud-provisioner labcloud-poller labcloud-web
+```
+
+The old `-wal` and `-shm` files must go with the old database, or SQLite
+replays them onto the restored file.
 
 VM disks are not backed up. Losing the laptop loses the machines; only accounts,
 keys and settings survive.
@@ -436,8 +472,10 @@ keys and settings survive.
 
 - One host, one WSL instance. No clustering, no multi-user host isolation.
 - The guest image is fixed to Ubuntu 24.04; there is no image catalog.
-- No snapshots, backups, restore, or migration.
-- The web UI is bound to `127.0.0.1`; there is no TLS and no remote access.
+- No snapshots, VM-disk backups, restore, or migration. Database and config are
+  backed up daily; VM disks are not.
+- The web UI is bound to `127.0.0.1` with no TLS of its own; remote access is
+  tailnet-only through Tailscale Serve, which terminates TLS.
 - Linux guests only, no GPU passthrough, no Windows guests.
 - Two machines per user by default; the global RAM budget also caps creates.
 - Machines are destroyed when deleted; deleting is immediate and permanent.

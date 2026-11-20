@@ -144,6 +144,23 @@ def test_reused_token_closes_4401(client, conn, normal_user, echo_port):
     assert_close(client, machine_id, subprotocols, 4401)
 
 
+def test_forced_password_change_blocks_console_4401(
+    client, conn, normal_user, echo_port
+):
+    machine_id = console_machine(conn, normal_user, echo_port)
+    token = mint(conn, machine_id, normal_user)
+    conn.execute(
+        "UPDATE users SET must_change_password = 1 WHERE id = ?", (normal_user,)
+    )
+    login(client, "alice")
+    assert_close(client, machine_id, ["binary", token_protocol(token)], 4401)
+    used_at = conn.execute(
+        "SELECT used_at FROM console_tokens WHERE token_hash = ?",
+        (repo.console_token_hash(token),),
+    ).fetchone()["used_at"]
+    assert used_at is None
+
+
 def test_missing_machine_closes_4404(client, conn, seeded_user):
     login(client, "admin")
     assert_close(client, 99999, ["binary", token_protocol("bad")], 4404)

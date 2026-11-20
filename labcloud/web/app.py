@@ -679,7 +679,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         conn = connect(settings.db_path)
         try:
             user = get_user(conn, data["uid"]) if data is not None else None
-            if user is not None and data["epoch"] != user["session_epoch"]:
+            if user is not None and (
+                data["epoch"] != user["session_epoch"]
+                or user["must_change_password"]
+            ):
                 user = None
             machine = repo.get_machine(conn, machine_id) if user is not None else None
             if user is None:
@@ -807,7 +810,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             }
             for row in repo.list_users(conn)
         ]
-        return templates.TemplateResponse(
+        response = templates.TemplateResponse(
             request,
             "admin_users.html",
             {
@@ -819,6 +822,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             },
             status_code=status_code,
         )
+        if created_credentials:
+            # The page shows a one-time password; never let it be cached.
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/admin/users")
     def admin_users(
