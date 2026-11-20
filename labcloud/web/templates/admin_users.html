@@ -38,7 +38,7 @@
       <tr>
         <td>{{ account.username }}</td>
         <td>{{ account.role }}</td>
-        <td>{% if account.must_change_password %}One-time password pending{% else %}Chosen by user{% endif %}</td>
+        <td>{% if account.must_change_password %}Must change{% else %}Active{% endif %}</td>
         <td class="num">{{ account.machines }}</td>
         <td>
           <form method="post" action="/admin/users/{{ account.id }}/reset-password">

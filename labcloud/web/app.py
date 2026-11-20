@@ -888,4 +888,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             created_credentials={"username": target["username"], "password": otp},
         )
 
+    @app.get("/admin/audit")
+    def admin_audit(
+        request: Request,
+        user: sqlite3.Row = Depends(admin_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        rows = [
+            {
+                "at": _created_label(row["at"]),
+                "username": row["username"] or "",
+                "action": row["action"],
+                "machine_name": row["machine_name"] or "",
+                "detail": row["detail"] or "",
+            }
+            for row in repo.list_audit(conn, 200)
+        ]
+        return templates.TemplateResponse(
+            request,
+            "admin_audit.html",
+            {"user": user, "page_title": "Audit", "rows": rows},
+        )
+
     return app

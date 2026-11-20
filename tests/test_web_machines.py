@@ -260,3 +260,20 @@ def test_create_requires_at_least_one_key_and_forbids_other_users_key(
         },
     )
     assert foreign_key.status_code == 400
+
+
+def test_user_quota_two_machines_and_global_8gb_ram_enforced(
+    client, seeded_user, normal_user, conn
+):
+    set_meta(conn, "desktop_image_ready", "1")
+    login(client, "alice")
+    assert _create(client, name="alice-1", size="small").status_code == 303
+    assert _create(client, name="alice-2", size="small").status_code == 303
+    third = _create(client, name="alice-3", size="small")
+    assert third.status_code == 400 and "Quota reached" in third.text
+    client.post("/logout", data={"csrf": csrf(client)})
+
+    login(client, "admin")
+    assert _create(client, name="desk-1", size="desktop").status_code == 303
+    over_ram = _create(client, name="desk-2", size="desktop")
+    assert over_ram.status_code == 400 and "Quota reached" in over_ram.text

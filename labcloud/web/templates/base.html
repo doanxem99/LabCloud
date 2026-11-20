@@ -14,6 +14,7 @@
     <nav>
       <a href="/machines"{% if page_title == "Machines" %} aria-current="page"{% endif %}>Machines</a>
       {% if user["role"] == "admin" %}<a href="/admin/users"{% if page_title == "Users" %} aria-current="page"{% endif %}>Users</a>{% endif %}
+      {% if user["role"] == "admin" %}<a href="/admin/audit"{% if page_title == "Audit" %} aria-current="page"{% endif %}>Audit</a>{% endif %}
       <a href="/account/password"{% if page_title == "Password" %} aria-current="page"{% endif %}>Password</a>
       <a href="/account/keys"{% if page_title == "SSH keys" %} aria-current="page"{% endif %}>SSH keys</a>
     </nav>

@@ -298,3 +298,28 @@ def test_normal_user_cannot_create_or_reset_users(client, seeded_user, normal_us
         ).status_code
         == 403
     )
+
+
+def test_admin_users_shows_must_change_flag_and_audit_tail_200(
+    client, seeded_user, normal_user, conn
+):
+    from labcloud.repo import add_audit
+
+    conn.execute("UPDATE users SET must_change_password = 1 WHERE id = ?", (normal_user,))
+    for i in range(210):
+        add_audit(conn, seeded_user, f"evt-{i}", now=1000 + i)
+
+    login(client, "admin")
+    users_html = client.get("/admin/users").text
+    assert "alice" in users_html and "Must change" in users_html
+
+    audit_page = client.get("/admin/audit")
+    assert audit_page.status_code == 200
+    assert ">evt-209<" in audit_page.text
+    assert ">evt-10<" not in audit_page.text
+    assert audit_page.text.count(">evt-") == 199
+
+
+def test_user_cannot_reach_admin_audit(client, normal_user):
+    login(client, "alice")
+    assert client.get("/admin/audit").status_code == 403

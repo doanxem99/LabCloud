@@ -390,6 +390,19 @@ def delete_ssh_key(conn: sqlite3.Connection, *, user_id: int, key_id: int) -> No
         raise NotFound(f"key {key_id} not found")
 
 
+def list_audit(conn: sqlite3.Connection, limit: int = 200) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT a.id, a.user_id, u.username, a.action, a.machine_id,"
+        " m.name AS machine_name, a.at, a.detail"
+        " FROM audit a"
+        " LEFT JOIN users u ON u.id = a.user_id"
+        " LEFT JOIN machines m ON m.id = a.machine_id"
+        " ORDER BY a.id DESC"
+        " LIMIT ?",
+        (limit,),
+    ).fetchall()
+
+
 def add_audit(
     conn: sqlite3.Connection,
     user_id: int | None,
