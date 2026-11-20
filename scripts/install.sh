@@ -108,6 +108,12 @@ port_end = 2299
 [web]
 session_secret = "$SESSION_SECRET"
 
+[network]
+# Public name users connect to, e.g. labcloud-laptop.tailnet.ts.net
+ssh_host = ""
+# Set true when the web is served over HTTPS by Tailscale Serve.
+cookie_secure = false
+
 [telegram]
 bot_token = ""
 chat_id = ""
@@ -154,6 +160,10 @@ Path(sys.argv[2]).write_text(
     + json.dumps(db_path)
     + "\n\n[web]\nsession_secret = "
     + json.dumps(secret)
+    + "\n\n[network]\nssh_host = "
+    + json.dumps(data.get("network", {}).get("ssh_host", ""))
+    + "\ncookie_secure = "
+    + json.dumps(bool(data.get("network", {}).get("cookie_secure", False)))
     + "\n",
     encoding="utf-8",
 )
@@ -237,8 +247,12 @@ step "installing systemd units"
 install -m 0644 "$REPO_DIR/systemd/labcloud-web.service" /etc/systemd/system/
 install -m 0644 "$REPO_DIR/systemd/labcloud-provisioner.service" /etc/systemd/system/
 install -m 0644 "$REPO_DIR/systemd/labcloud-poller.service" /etc/systemd/system/
+install -m 0644 "$REPO_DIR/systemd/labcloud-backup.service" /etc/systemd/system/
+install -m 0644 "$REPO_DIR/systemd/labcloud-backup.timer" /etc/systemd/system/
+install -d -o "$ADMIN_USER" -g "$ADMIN_USER" -m 0750 "$DATA_DIR/backups"
 systemctl daemon-reload
 systemctl enable libvirtd labcloud-provisioner labcloud-poller labcloud-web
+systemctl enable --now labcloud-backup.timer
 systemctl restart libvirtd
 systemctl restart labcloud-provisioner labcloud-poller labcloud-web
 
@@ -268,6 +282,15 @@ cat <<EOF
 LabCloud is running at http://127.0.0.1:8000
 Admin user: admin (seeded only when LABCLOUD_ADMIN_PASSWORD was set)
 To seed it later, follow the Install section of README.md.
+
+Backups run daily at /var/lib/labcloud/backups. Check or trigger them with:
+  systemctl list-timers labcloud-backup.timer
+  sudo systemctl start labcloud-backup.service
+
+To reach this host from other machines over Tailscale, follow the Phase 2
+section of README.md: install Tailscale inside WSL, enable MagicDNS and HTTPS,
+set [network] ssh_host to the tailnet name, then run:
+  tailscale serve --bg 8000
 
 Telegram alerts, in $CONFIG under [telegram]:
   bot_token = "<token from @BotFather>"

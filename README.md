@@ -289,6 +289,149 @@ ssh -i C:\path\to\key -p <port> admin@localhost
 Do not run that check from inside WSL; WSL cannot test Windows localhost
 forwarding.
 
+## Phase 2: Tailscale host and invited users
+
+Phase 2 keeps the same single host but makes it reachable by two invited users
+over a Tailscale tailnet. Nothing is exposed to the public internet.
+
+### Gate checks (run these first)
+
+Two host facts decide the design. Run both before inviting anyone.
+
+1. A tailnet peer can reach a WSL listener. In WSL, start a throwaway listener
+   and connect from another device on the tailnet:
+
+```bash
+python3 -m http.server 2299 --bind 0.0.0.0
+```
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://<tailnet-name>:2299/
+```
+
+   Expected `200`. Confirm WSL is in NAT mode while you are here: `wslinfo
+   --networking-mode` should print `nat`. Mirrored mode would expose VM ports to
+   your LAN.
+
+2. Tailscale Serve proxies the console WebSocket. After the steps below, open a
+   machine console over the HTTPS name and confirm the screen appears.
+
+If either check fails, stop and revisit the design; the console and SSH paths
+depend on them.
+
+### Tailscale inside WSL
+
+Install Tailscale inside WSL, not on Windows. Windows Tailscale cannot reach WSL
+listeners.
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo systemctl enable --now tailscaled
+sudo tailscale up --operator="$USER"
+```
+
+In the Tailscale admin console, enable MagicDNS and HTTPS certificates for the
+tailnet. Then publish the web UI:
+
+```bash
+tailscale serve --bg 8000
+tailscale serve status
+```
+
+The app still binds `127.0.0.1:8000`; Serve terminates TLS. Do not run
+`tailscale funnel`; that would make it public.
+
+Set the public name and secure cookies in `/etc/labcloud/config.toml` and
+`/etc/labcloud/web.toml` (the installer copies `[network]` from the first to the
+second):
+
+```toml
+[network]
+ssh_host = "labcloud-laptop.tailnet.ts.net"
+cookie_secure = true
+```
+
+Replace the name with your node's MagicDNS name. Then restart the web:
+
+```bash
+sudo systemctl restart labcloud-web
+```
+
+### Tailnet ACL
+
+Restrict the tailnet to the admin and the two invitees. Example policy
+(`tailnet -> Access controls`):
+
+```json
+{
+  "grants": [
+    {
+      "src": ["autogroup:admin", "user@example.com", "friend@example.com"],
+      "dst": ["labcloud-laptop"],
+      "ip": ["tcp:443", "tcp:2201-2299"]
+    }
+  ]
+}
+```
+
+Users need only TCP 443 for the web UI and one SSH port each.
+
+### Windows stays awake
+
+The laptop is the server. On AC power, disable sleep and lid-close suspend:
+
+```powershell
+powercfg /change standby-timeout-ac 0
+powercfg /change hibernate-timeout-ac 0
+powercfg /setacvalueindex SCHEME_CURRENT 4f971e89-eebd-4455-a8de-9e59040e7347 5ca83367-6e45-459f-a27b-476b1d01c936 0
+```
+
+Add a Task Scheduler task at logon that starts WSL and the services:
+
+```powershell
+schtasks /create /tn LabCloud /tr "wsl.exe -d Ubuntu-24.04 -u root systemctl start labcloud-web labcloud-provisioner labcloud-poller" /sc onlogon /rl highest
+```
+
+A Windows update or shutdown still stops the service. That limit is documented,
+not solved.
+
+### Invite users
+
+1. Add the person to the tailnet; the free plan allows three users total, so the
+   admin plus two invitees.
+2. Before inviting, confirm no test accounts sit in the production database:
+
+```bash
+sudo sqlite3 /var/lib/labcloud/labcloud.db "SELECT username FROM users;"
+```
+
+   Remove any `test*` rows you did not create.
+3. As admin, open **Users**, type a username, and press **Create user**. The app
+   shows a 20-character one-time password once. Pass it to the person through a
+   private channel.
+4. The person logs in, is forced to choose a new password, then adds an SSH key
+   under **SSH keys**.
+5. Reset a forgotten password from the same page; that issues a new one-time
+   password and signs out existing sessions.
+
+### Backups
+
+`labcloud-backup.timer` runs daily and writes
+`/var/lib/labcloud/backups/labcloud-backup-<timestamp>.tar.gz` with a consistent
+copy of the database (SQLite backup API, not a file copy) and `config.toml`. It
+keeps seven days.
+
+```bash
+systemctl list-timers labcloud-backup.timer
+sudo systemctl start labcloud-backup.service
+```
+
+Restore by stopping the services, extracting the archive over
+`/var/lib/labcloud/` and `/etc/labcloud/config.toml`, then starting them again.
+
+VM disks are not backed up. Losing the laptop loses the machines; only accounts,
+keys and settings survive.
+
 ## Known limits
 
 - One host, one WSL instance. No clustering, no multi-user host isolation.

@@ -1,0 +1,9 @@
+[Unit]
+Description=LabCloud database and config backup
+After=labcloud-web.service
+
+[Service]
+Type=oneshot
+User=labcloud
+Group=labcloud
+ExecStart=/opt/labcloud/scripts/backup.sh
