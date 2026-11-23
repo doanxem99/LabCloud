@@ -45,6 +45,14 @@ class NoFreePort(Exception):
     """Every SSH host port is taken."""
 
 
+class DuplicateUser(Exception):
+    """The username is already taken."""
+
+
+class DuplicateKey(Exception):
+    """This account already has a key with the same fingerprint."""
+
+
 class NotFound(Exception):
     """The requested row does not exist or is already closed."""
 
@@ -67,16 +75,56 @@ def create_user(
     password_hash: str,
     role: str = "user",
     now: int | None = None,
+    *,
+    must_change_password: bool = False,
 ) -> int:
-    cursor = conn.execute(
-        "INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)",
-        (username, password_hash, role, _now(now)),
-    )
+    """Insert a user and return its id. The caller commits.
+
+    Raises DuplicateUser when the username is taken.
+    """
+    try:
+        cursor = conn.execute(
+            "INSERT INTO users (username, password_hash, role, must_change_password,"
+            " created_at) VALUES (?, ?, ?, ?, ?)",
+            (
+                username,
+                password_hash,
+                role,
+                1 if must_change_password else 0,
+                _now(now),
+            ),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateUser(f"user {username!r} already exists") from exc
     return cursor.lastrowid
 
 
 def get_user_by_username(conn: sqlite3.Connection, username: str) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM users WHERE username = ?", (username,)).fetchone()
+
+
+def update_user_password(
+    conn: sqlite3.Connection,
+    user_id: int,
+    password_hash: str,
+    *,
+    must_change: bool = False,
+) -> int:
+    """Set a new password hash, bump the session epoch and return the new epoch.
+
+    The caller commits. Bumping the epoch invalidates every cookie minted
+    before the change.
+    """
+    row = conn.execute(
+        "UPDATE users"
+        " SET password_hash = ?, must_change_password = ?, session_epoch = session_epoch + 1"
+        " WHERE id = ?"
+        " RETURNING session_epoch",
+        (password_hash, 1 if must_change else 0, user_id),
+    ).fetchone()
+    if row is None:
+        raise NotFound(f"user {user_id} not found")
+    return row["session_epoch"]
 
 
 def get_user(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None:
@@ -126,6 +174,7 @@ def create_machine(
     size: MachineSize,
     pubkey: str,
     fingerprint: str,
+    authorized_keys: list[str] | None = None,
     ports: list[int],
     ssh_user: str,
     now: int,
@@ -154,9 +203,9 @@ def create_machine(
             )
         machine_id = conn.execute(
             "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, image,"
-            " ssh_port, ssh_user, pubkey, pubkey_fingerprint, extra_ports, domain_uuid,"
-            " autostart, created_at)"
-            " VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            " ssh_port, ssh_user, pubkey, authorized_keys, pubkey_fingerprint, extra_ports,"
+            " domain_uuid, autostart, created_at)"
+            " VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
             (
                 owner_id,
                 name,
@@ -167,6 +216,7 @@ def create_machine(
                 ssh_port,
                 ssh_user,
                 pubkey,
+                json.dumps(authorized_keys if authorized_keys is not None else [pubkey]),
                 fingerprint,
                 json.dumps(ports),
                 str(uuid.uuid4()),
@@ -290,6 +340,66 @@ def reclaim_stale_jobs(
         "SELECT * FROM jobs WHERE state = 'running' AND locked_at IS NOT NULL"
         " AND locked_at < ? ORDER BY id",
         (now - lease_s,),
+    ).fetchall()
+
+
+def add_ssh_key(
+    conn: sqlite3.Connection,
+    *,
+    user_id: int,
+    name: str,
+    pubkey: str,
+    fingerprint: str,
+    now: int | None = None,
+) -> int:
+    """Store a public key for a user and return its id. The caller commits."""
+    try:
+        cursor = conn.execute(
+            "INSERT INTO ssh_keys (user_id, name, pubkey, fingerprint, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (user_id, name, pubkey, fingerprint, _now(now)),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateKey("key already added") from exc
+    return cursor.lastrowid
+
+
+def list_ssh_keys(conn: sqlite3.Connection, user_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM ssh_keys WHERE user_id = ? ORDER BY id", (user_id,)
+    ).fetchall()
+
+
+def get_ssh_keys_by_ids(
+    conn: sqlite3.Connection, user_id: int, key_ids: list[int]
+) -> list[sqlite3.Row]:
+    if not key_ids:
+        return []
+    marks = _placeholders(key_ids)
+    return conn.execute(
+        f"SELECT * FROM ssh_keys WHERE user_id = ? AND id IN ({marks}) ORDER BY id",
+        (user_id, *key_ids),
+    ).fetchall()
+
+
+def delete_ssh_key(conn: sqlite3.Connection, *, user_id: int, key_id: int) -> None:
+    cursor = conn.execute(
+        "DELETE FROM ssh_keys WHERE id = ? AND user_id = ?", (key_id, user_id)
+    )
+    if cursor.rowcount == 0:
+        raise NotFound(f"key {key_id} not found")
+
+
+def list_audit(conn: sqlite3.Connection, limit: int = 200) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT a.id, a.user_id, u.username, a.action, a.machine_id,"
+        " m.name AS machine_name, a.at, a.detail"
+        " FROM audit a"
+        " LEFT JOIN users u ON u.id = a.user_id"
+        " LEFT JOIN machines m ON m.id = a.machine_id"
+        " ORDER BY a.id DESC"
+        " LIMIT ?",
+        (limit,),
     ).fetchall()
 
 

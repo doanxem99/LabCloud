@@ -32,3 +32,14 @@ def migrate(conn: sqlite3.Connection) -> None:
         )
     if "vnc_port" not in cols:
         conn.execute("ALTER TABLE machines ADD COLUMN vnc_port INTEGER")
+    if "authorized_keys" not in cols:
+        conn.execute("ALTER TABLE machines ADD COLUMN authorized_keys TEXT")
+    ucols = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+    if "must_change_password" not in ucols:
+        conn.execute(
+            "ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0"
+        )
+    if "session_epoch" not in ucols:
+        conn.execute(
+            "ALTER TABLE users ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0"
+        )

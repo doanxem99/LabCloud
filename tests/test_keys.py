@@ -90,3 +90,9 @@ def test_whitespace_is_normalized():
 def test_bad_keys_rejected(bad):
     with pytest.raises(ValueError):
         normalize_pubkey(bad)
+
+
+def test_oversized_key_rejected():
+    huge = f"ssh-ed25519 {ED25519_BODY} " + ("a" * 9000)
+    with pytest.raises(ValueError, match="too long"):
+        normalize_pubkey(huge)

@@ -6,6 +6,7 @@ import struct
 
 KEY_TYPES = frozenset({"ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256"})
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+MAX_PUBKEY_LEN = 8192
 
 
 def _check_blob(key_type: str, blob: bytes) -> None:
@@ -22,6 +23,8 @@ def _check_blob(key_type: str, blob: bytes) -> None:
 
 
 def normalize_pubkey(text: str) -> tuple[str, str]:
+    if len(text) > MAX_PUBKEY_LEN:
+        raise ValueError("public key is too long")
     if not text or CONTROL_RE.search(text):
         raise ValueError("public key must be one line without control characters")
     parts = text.split()

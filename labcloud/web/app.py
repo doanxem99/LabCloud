@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, WebSocket
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.websockets import WebSocketState
@@ -25,10 +25,12 @@ from labcloud.keys import normalize_pubkey
 from labcloud.log import configure_logging
 from labcloud.repo import add_audit, get_user, get_user_by_username
 from labcloud.security import (
+    MIN_PASSWORD_LEN,
     SESSION_MAX_AGE_S,
     LoginLimiter,
     decode_session,
     encode_session,
+    generate_one_time_password,
     hash_password,
     new_csrf_token,
     verify_password,
@@ -38,7 +40,9 @@ from labcloud.validate import (
     resolve_size,
     size_options,
     validate_dev,
+    validate_key_name,
     validate_machine_name,
+    validate_username,
 )
 
 COOKIE_NAME = "labcloud_session"
@@ -124,6 +128,7 @@ def _new_form_response(
             "page_title": "New machine",
             "sizes": size_options(desktop_ready),
             "values": values or _form_values(),
+            "ssh_keys": repo.list_ssh_keys(conn, user["id"]),
             "error": error,
         },
         status_code=status_code,
@@ -152,6 +157,23 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _set_session_cookie(
+    response: Response,
+    settings: Settings,
+    user_id: int,
+    csrf: str,
+    epoch: int,
+) -> None:
+    response.set_cookie(
+        COOKIE_NAME,
+        encode_session(settings.session_secret, user_id, csrf, epoch=epoch),
+        max_age=SESSION_MAX_AGE_S,
+        httponly=True,
+        samesite="lax",
+        secure=settings.cookie_secure,
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging("web")
     settings = settings or load_settings()
@@ -173,9 +195,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 user = get_user(conn, data["uid"])
             finally:
                 conn.close()
-            if user is not None:
+            if user is not None and data["epoch"] == user["session_epoch"]:
                 request.state.user = user
                 request.state.csrf = data["csrf"]
+                path = request.url.path
+                if (
+                    user["must_change_password"]
+                    and path not in ("/account/password", "/logout")
+                    and not path.startswith("/static/")
+                ):
+                    return RedirectResponse("/account/password", status_code=303)
         response = await call_next(request)
         user = request.state.user
         log.info(
@@ -241,16 +270,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         limiter.reset(key)
         csrf = new_csrf_token()
-        token = encode_session(settings.session_secret, user["id"], csrf)
         add_audit(conn, user["id"], "login")
-        response = RedirectResponse("/machines", status_code=303)
-        response.set_cookie(
-            COOKIE_NAME,
-            token,
-            max_age=SESSION_MAX_AGE_S,
-            httponly=True,
-            samesite="lax",
-            secure=False,
+        target = "/account/password" if user["must_change_password"] else "/machines"
+        response = RedirectResponse(target, status_code=303)
+        _set_session_cookie(
+            response, settings, user["id"], csrf, user["session_epoch"]
         )
         return response
 
@@ -262,6 +286,140 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response = RedirectResponse(LOGIN_URL, status_code=303)
         response.delete_cookie(COOKIE_NAME)
         return response
+
+    def password_page(
+        request: Request,
+        user: sqlite3.Row,
+        *,
+        error: str | None = None,
+        status_code: int = 200,
+    ):
+        return templates.TemplateResponse(
+            request,
+            "account_password.html",
+            {
+                "user": user,
+                "page_title": "Password",
+                "forced": bool(user["must_change_password"]),
+                "error": error,
+            },
+            status_code=status_code,
+        )
+
+    @app.get("/account/password")
+    def account_password(
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+    ):
+        return password_page(request, user)
+
+    @app.post("/account/password")
+    def account_password_submit(
+        request: Request,
+        current_password: str = Form(""),
+        new_password: str = Form(""),
+        confirm_password: str = Form(""),
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        forced = bool(user["must_change_password"])
+        if not forced and not verify_password(current_password, user["password_hash"]):
+            error = "Current password is incorrect."
+        elif len(new_password) < MIN_PASSWORD_LEN:
+            error = f"New password must be at least {MIN_PASSWORD_LEN} characters."
+        elif new_password != confirm_password:
+            error = "The new passwords do not match."
+        elif verify_password(new_password, user["password_hash"]):
+            error = "New password must differ from the current password."
+        else:
+            error = None
+        if error is not None:
+            return password_page(request, user, error=error, status_code=400)
+
+        epoch = repo.update_user_password(
+            conn, user["id"], hash_password(new_password)
+        )
+        add_audit(conn, user["id"], "password_change")
+        response = RedirectResponse("/machines", status_code=303)
+        _set_session_cookie(
+            response, settings, user["id"], new_csrf_token(), epoch
+        )
+        return response
+
+    def keys_page(
+        request: Request,
+        user: sqlite3.Row,
+        conn: sqlite3.Connection,
+        *,
+        error: str | None = None,
+        status_code: int = 200,
+    ):
+        rows = [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "fingerprint": row["fingerprint"],
+                "created": _created_label(row["created_at"]),
+            }
+            for row in repo.list_ssh_keys(conn, user["id"])
+        ]
+        return templates.TemplateResponse(
+            request,
+            "account_keys.html",
+            {
+                "user": user,
+                "page_title": "SSH keys",
+                "keys": rows,
+                "error": error,
+            },
+            status_code=status_code,
+        )
+
+    @app.get("/account/keys")
+    def account_keys(
+        request: Request,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
+        return keys_page(request, user, conn)
+
+    @app.post("/account/keys")
+    def account_keys_add(
+        request: Request,
+        name: str = Form(""),
+        pubkey: str = Form(""),
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        try:
+            line, fingerprint = normalize_pubkey(pubkey.strip())
+            repo.add_ssh_key(
+                conn,
+                user_id=user["id"],
+                name=validate_key_name(name),
+                pubkey=line,
+                fingerprint=fingerprint,
+            )
+        except (ValueError, repo.DuplicateKey) as exc:
+            return keys_page(request, user, conn, error=str(exc), status_code=400)
+        add_audit(conn, user["id"], "key_add")
+        return RedirectResponse("/account/keys", status_code=303)
+
+    @app.post("/account/keys/{key_id}/delete")
+    def account_keys_delete(
+        key_id: int,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        try:
+            repo.delete_ssh_key(conn, user_id=user["id"], key_id=key_id)
+        except repo.NotFound:
+            raise HTTPException(status_code=404, detail="key not found") from None
+        add_audit(conn, user["id"], "key_delete")
+        return RedirectResponse("/account/keys", status_code=303)
 
     @app.get("/machines")
     def machines(
@@ -318,6 +476,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         disk_gb: str = Form(""),
         ports: str = Form(""),
         pubkey: str = Form(""),
+        key_ids: list[str] = Form([]),
         user: sqlite3.Row = Depends(login_required),
         conn: sqlite3.Connection = Depends(db_conn),
         _csrf: None = Depends(verify_csrf),
@@ -349,7 +508,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if size == "desktop" and repo.get_meta(conn, "desktop_image_ready") != "1":
                     raise ValueError("desktop size is not available")
                 image = "desktop" if size == "desktop" else "base"
-            key_line, fingerprint = normalize_pubkey(pubkey.strip())
+            selected = [int(k) for k in key_ids if k.strip().isdigit()]
+            if selected:
+                rows = repo.get_ssh_keys_by_ids(conn, user["id"], selected)
+                if len(rows) != len(set(selected)):
+                    raise ValueError("Select from your own saved SSH keys")
+                key_line = rows[0]["pubkey"]
+                authorized_keys = [row["pubkey"] for row in rows]
+                fingerprint = ", ".join(row["fingerprint"] for row in rows)
+            elif pubkey.strip():
+                key_line, fingerprint = normalize_pubkey(pubkey.strip())
+                authorized_keys = [key_line]
+            else:
+                raise ValueError("Select at least one SSH key")
             machine_id, _job_id = repo.create_machine(
                 conn,
                 owner_id=user["id"],
@@ -357,6 +528,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 size=machine_size,
                 pubkey=key_line,
                 fingerprint=fingerprint,
+                authorized_keys=authorized_keys,
                 ports=port_list,
                 ssh_user=user["username"],
                 now=int(time.time()),
@@ -425,8 +597,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             " WHERE machine_id = ? AND state = 'firing' ORDER BY id",
             (machine_id,),
         ).fetchall()
+        ssh_host = settings.ssh_host or "localhost"
         ssh_command = (
-            f"ssh -i <your-key> {machine['ssh_user']}@localhost"
+            f"ssh -i <your-key> {machine['ssh_user']}@{ssh_host}"
             f" -p {machine['ssh_port']}"
             if machine["ssh_port"] is not None
             else ""
@@ -442,6 +615,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "created": _created_label(machine["created_at"]),
                 "extra_ports": _extra_ports(machine),
                 "ssh_command": ssh_command,
+                "ssh_host_warning": not bool(settings.ssh_host),
                 "alerts": alerts,
                 "is_admin": user["role"] == "admin",
                 "owner": owner["username"] if owner is not None else "unknown",
@@ -505,6 +679,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         conn = connect(settings.db_path)
         try:
             user = get_user(conn, data["uid"]) if data is not None else None
+            if user is not None and (
+                data["epoch"] != user["session_epoch"]
+                or user["must_change_password"]
+            ):
+                user = None
             machine = repo.get_machine(conn, machine_id) if user is not None else None
             if user is None:
                 reject = 4401
@@ -612,24 +791,132 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             f" <code>{html.escape(fingerprint)}</code></span>"
         )
 
+    def users_page(
+        request: Request,
+        user: sqlite3.Row,
+        conn: sqlite3.Connection,
+        *,
+        created_credentials: dict[str, str] | None = None,
+        error: str | None = None,
+        status_code: int = 200,
+    ):
+        rows = [
+            {
+                "id": row["id"],
+                "username": row["username"],
+                "role": row["role"],
+                "must_change_password": row["must_change_password"],
+                "machines": repo.machine_count_for_user(conn, row["id"]),
+            }
+            for row in repo.list_users(conn)
+        ]
+        response = templates.TemplateResponse(
+            request,
+            "admin_users.html",
+            {
+                "user": user,
+                "page_title": "Users",
+                "users": rows,
+                "created_credentials": created_credentials,
+                "error": error,
+            },
+            status_code=status_code,
+        )
+        if created_credentials:
+            # The page shows a one-time password; never let it be cached.
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.get("/admin/users")
     def admin_users(
         request: Request,
         user: sqlite3.Row = Depends(admin_required),
         conn: sqlite3.Connection = Depends(db_conn),
     ):
+        return users_page(request, user, conn)
+
+    @app.post("/admin/users")
+    def admin_create_user(
+        request: Request,
+        username: str = Form(""),
+        user: sqlite3.Row = Depends(admin_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        try:
+            clean = validate_username(username.strip())
+        except ValueError as exc:
+            return users_page(
+                request, user, conn, error=str(exc), status_code=400
+            )
+        otp = generate_one_time_password()
+        try:
+            repo.create_user(
+                conn,
+                clean,
+                hash_password(otp),
+                role="user",
+                must_change_password=True,
+            )
+        except repo.DuplicateUser:
+            return users_page(
+                request,
+                user,
+                conn,
+                error=f"User {clean} already exists.",
+                status_code=400,
+            )
+        add_audit(conn, user["id"], "user_create")
+        return users_page(
+            request,
+            user,
+            conn,
+            created_credentials={"username": clean, "password": otp},
+        )
+
+    @app.post("/admin/users/{target_id}/reset-password")
+    def admin_reset_password(
+        request: Request,
+        target_id: int,
+        user: sqlite3.Row = Depends(admin_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        target = repo.get_user(conn, target_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="user not found")
+        otp = generate_one_time_password()
+        repo.update_user_password(
+            conn, target_id, hash_password(otp), must_change=True
+        )
+        add_audit(conn, user["id"], "password_reset")
+        return users_page(
+            request,
+            user,
+            conn,
+            created_credentials={"username": target["username"], "password": otp},
+        )
+
+    @app.get("/admin/audit")
+    def admin_audit(
+        request: Request,
+        user: sqlite3.Row = Depends(admin_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+    ):
         rows = [
             {
-                "username": row["username"],
-                "role": row["role"],
-                "machines": repo.machine_count_for_user(conn, row["id"]),
+                "at": _created_label(row["at"]),
+                "username": row["username"] or "",
+                "action": row["action"],
+                "machine_name": row["machine_name"] or "",
+                "detail": row["detail"] or "",
             }
-            for row in repo.list_users(conn)
+            for row in repo.list_audit(conn, 200)
         ]
         return templates.TemplateResponse(
             request,
-            "admin_users.html",
-            {"user": user, "page_title": "Users", "users": rows},
+            "admin_audit.html",
+            {"user": user, "page_title": "Audit", "rows": rows},
         )
 
     return app

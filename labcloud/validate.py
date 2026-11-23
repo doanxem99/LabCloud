@@ -8,6 +8,7 @@ DISK_RANGE = (8, 40)
 MAX_EXTRA_PORTS = 8
 PORT_RANGE = (1, 65535)
 RESERVED_USERNAMES = frozenset({"root", "labcloud"})
+CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,18 @@ def _check_name(name: str) -> str:
 
 def validate_machine_name(name: str) -> str:
     return _check_name(name)
+
+
+MAX_KEY_NAME_LEN = 64
+
+
+def validate_key_name(name: str) -> str:
+    clean = name.strip()
+    if not clean or len(clean) > MAX_KEY_NAME_LEN or CONTROL_RE.search(clean):
+        raise ValueError(
+            f"key name must be 1-{MAX_KEY_NAME_LEN} characters without control characters"
+        )
+    return clean
 
 
 def validate_username(name: str) -> str:

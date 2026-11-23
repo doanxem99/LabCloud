@@ -9,6 +9,20 @@ PUBKEY = "ssh-ed25519 AAAA alice"
 MGMT = "ssh-ed25519 BBBB lab"
 
 
+def test_user_data_accepts_multiple_pubkeys_and_keeps_management_key():
+    ud = render_user_data(
+        hostname="alice-01",
+        ssh_user="alice",
+        pubkeys=["ssh-ed25519 AAAA k1", "ssh-ed25519 CCCC k2"],
+        management_pubkey=MGMT,
+        ports=[22],
+    )
+    assert (
+        'ssh_authorized_keys: ["ssh-ed25519 AAAA k1", "ssh-ed25519 CCCC k2", "ssh-ed25519 BBBB lab"]'
+        in ud
+    )
+
+
 def _user_data(**overrides):
     kwargs = dict(
         hostname="alice-01",

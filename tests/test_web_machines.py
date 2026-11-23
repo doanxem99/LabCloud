@@ -189,3 +189,169 @@ def test_admin_users_page_lists_counts(client, seeded_user, machine_id):
     login(client, "admin")
     page = client.get("/admin/users").text
     assert "user" in page and "admin" in page and "role" in page.lower()
+
+
+def test_create_machine_with_selected_keys_snapshots_authorized_keys(
+    client, normal_user, conn
+):
+    import json
+
+    from labcloud.keys import normalize_pubkey
+    from labcloud.repo import add_ssh_key, delete_ssh_key
+
+    k2_raw = (
+        "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJFm"
+        "On5f27S5peHzAfxaeHqxPWfizOFw1ipwEge9bzwsSt5dZ0VVFK9KLJtouAuqSRSqZIIUAT9kympW"
+        "kUTKcg8= carol@pc"
+    )
+    l1, fp1 = normalize_pubkey(TEST_PUBKEY)
+    l2, fp2 = normalize_pubkey(k2_raw)
+    id1 = add_ssh_key(conn, user_id=normal_user, name="Key1", pubkey=l1, fingerprint=fp1)
+    id2 = add_ssh_key(conn, user_id=normal_user, name="Key2", pubkey=l2, fingerprint=fp2)
+
+    login(client, "alice")
+    form_html = client.get("/machines/new").text
+    assert "Key1" in form_html and fp1 in form_html
+
+    r = client.post(
+        "/machines",
+        data={
+            "name": "alice-box",
+            "size": "small",
+            "key_ids": [str(id1), str(id2)],
+            "csrf": csrf(client),
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
+    mid = int(r.headers["location"].rsplit("/", 1)[1])
+
+    delete_ssh_key(conn, user_id=normal_user, key_id=id1)
+    row = get_machine(conn, mid)
+    assert json.loads(row["authorized_keys"]) == [l1, l2]
+    assert row["pubkey"] == l1
+
+
+def test_create_requires_at_least_one_key_and_forbids_other_users_key(
+    client, seeded_user, normal_user, conn
+):
+    from labcloud.keys import normalize_pubkey
+    from labcloud.repo import add_ssh_key
+
+    l1, fp1 = normalize_pubkey(TEST_PUBKEY)
+    admin_key_id = add_ssh_key(
+        conn, user_id=seeded_user, name="AdminKey", pubkey=l1, fingerprint=fp1
+    )
+
+    login(client, "alice")
+    no_key = client.post(
+        "/machines",
+        data={"name": "alice-box", "size": "small", "csrf": csrf(client)},
+    )
+    assert no_key.status_code == 400 and "at least one ssh key" in no_key.text.lower()
+
+    foreign_key = client.post(
+        "/machines",
+        data={
+            "name": "alice-box",
+            "size": "small",
+            "key_ids": [str(admin_key_id)],
+            "csrf": csrf(client),
+        },
+    )
+    assert foreign_key.status_code == 400
+
+
+def test_user_quota_two_machines_and_global_8gb_ram_enforced(
+    client, seeded_user, normal_user, conn
+):
+    set_meta(conn, "desktop_image_ready", "1")
+    login(client, "alice")
+    assert _create(client, name="alice-1", size="small").status_code == 303
+    assert _create(client, name="alice-2", size="small").status_code == 303
+    third = _create(client, name="alice-3", size="small")
+    assert third.status_code == 400 and "Quota reached" in third.text
+    client.post("/logout", data={"csrf": csrf(client)})
+
+    login(client, "admin")
+    assert _create(client, name="desk-1", size="desktop").status_code == 303
+    over_ram = _create(client, name="desk-2", size="desktop")
+    assert over_ram.status_code == 400 and "Quota reached" in over_ram.text
+
+
+def test_machine_detail_ssh_command_uses_ssh_host_or_localhost_warning(
+    settings, conn, seeded_user, machine_id
+):
+    from fastapi.testclient import TestClient
+
+    from labcloud.web.app import create_app
+
+    with TestClient(create_app(settings)) as c:
+        login(c, "admin")
+        html = c.get(f"/machines/{machine_id}").text
+        assert "ssh -i &lt;your-key&gt; dev@localhost -p 2201" in html or (
+            "ssh -i <your-key> dev@localhost -p 2201" in html
+        )
+        assert "only works on the host" in html
+
+    settings.ssh_host = "labcloud-laptop.tailnet.ts.net"
+    with TestClient(create_app(settings)) as c:
+        login(c, "admin")
+        html = c.get(f"/machines/{machine_id}").text
+        assert "dev@labcloud-laptop.tailnet.ts.net -p 2201" in html
+        assert "only works on the host" not in html
+
+
+def test_audit_records_login_password_key_machine_and_console_events(
+    client, seeded_user, normal_user, conn
+):
+    from labcloud.repo import set_machine
+
+    login(client, "alice")
+    client.post(
+        "/account/password",
+        data={
+            "current_password": "test-pass",
+            "new_password": "alice-new-password-123",
+            "confirm_password": "alice-new-password-123",
+            "csrf": csrf(client),
+        },
+    )
+    client.post(
+        "/account/keys",
+        data={"name": "k1", "pubkey": TEST_PUBKEY, "csrf": csrf(client)},
+    )
+    key_id = conn.execute(
+        "SELECT id FROM ssh_keys WHERE user_id = ?", (normal_user,)
+    ).fetchone()["id"]
+    r = client.post(
+        "/machines",
+        data={
+            "name": "alice-vm",
+            "size": "small",
+            "key_ids": [str(key_id)],
+            "csrf": csrf(client),
+        },
+        follow_redirects=False,
+    )
+    mid = int(r.headers["location"].rsplit("/", 1)[1])
+    set_machine(conn, mid, "running", 0, vnc_port=5907)
+    assert client.get(f"/machines/{mid}/console").status_code == 200
+    client.post(f"/account/keys/{key_id}/delete", data={"csrf": csrf(client)})
+    client.post(f"/machines/{mid}/delete", data={"csrf": csrf(client)})
+
+    actions = [
+        row["action"]
+        for row in conn.execute(
+            "SELECT action FROM audit WHERE user_id = ? ORDER BY id", (normal_user,)
+        ).fetchall()
+    ]
+    assert actions == [
+        "login",
+        "password_change",
+        "key_add",
+        "create",
+        "console_open",
+        "key_delete",
+        "delete",
+    ]

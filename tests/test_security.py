@@ -30,7 +30,7 @@ def test_verify_password_rejects_garbage_hash():
 
 def test_session_roundtrip_and_expiry():
     t = encode_session("secret", 7, "csrf", now=1000)
-    assert decode_session("secret", t, now=1001) == {"uid": 7, "csrf": "csrf"}
+    assert decode_session("secret", t, now=1001) == {"uid": 7, "csrf": "csrf", "epoch": 0}
     assert decode_session("secret", t, now=1000 + 86401) is None
     assert decode_session("other", t, now=1001) is None
 
@@ -56,7 +56,7 @@ def test_session_rejects_tampered_and_garbage_tokens():
 
 def test_session_roundtrip_uses_wall_clock_by_default():
     t = encode_session("secret", 3, "csrf")
-    assert decode_session("secret", t) == {"uid": 3, "csrf": "csrf"}
+    assert decode_session("secret", t) == {"uid": 3, "csrf": "csrf", "epoch": 0}
 
 
 def test_session_tokens_differ_for_different_users():
@@ -107,3 +107,10 @@ def test_limiter_only_counts_failures_inside_window():
     assert lim.allow("key", 400)
     lim.fail("key", 400)
     assert not lim.allow("key", 400)
+
+
+def test_session_carries_epoch_with_zero_default():
+    t0 = encode_session("secret", 7, "csrf", now=1000)
+    assert decode_session("secret", t0, now=1001) == {"uid": 7, "csrf": "csrf", "epoch": 0}
+    t3 = encode_session("secret", 7, "csrf", now=1000, epoch=3)
+    assert decode_session("secret", t3, now=1001) == {"uid": 7, "csrf": "csrf", "epoch": 3}

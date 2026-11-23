@@ -20,13 +20,18 @@ def render_user_data(
     *,
     hostname: str,
     ssh_user: str,
-    pubkey: str,
+    pubkeys: list[str] | None = None,
+    pubkey: str | None = None,
     management_pubkey: str,
     ports: list[int],
     ready_path: str = DEFAULT_READY_PATH,
 ) -> str:
     hostname = validate_machine_name(hostname)
     ssh_user = validate_username(ssh_user)
+    key_list = list(pubkeys) if pubkeys is not None else ([pubkey] if pubkey else [])
+    if not key_list:
+        raise ValueError("at least one SSH public key is required")
+    authorized_keys = ", ".join(_q(k) for k in [*key_list, management_pubkey])
     open_ports = [SSH_PORT]
     for port in ports:
         if not isinstance(port, int) or not PORT_RANGE[0] <= port <= PORT_RANGE[1]:
@@ -52,7 +57,7 @@ def render_user_data(
         "    sudo: ALL=(ALL) NOPASSWD:ALL",
         "    shell: /bin/bash",
         "    lock_passwd: true",
-        f"    ssh_authorized_keys: [{_q(pubkey)}, {_q(management_pubkey)}]",
+        f"    ssh_authorized_keys: [{authorized_keys}]",
         "",
         "ssh_pwauth: false",
         "disable_root: true",

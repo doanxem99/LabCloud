@@ -285,10 +285,15 @@ class Provisioner:
         if row["image"] == "desktop" and not spec.base_image.is_file():
             raise FileNotFoundError(f"desktop image not found: {spec.base_image}")
         create_overlay(spec.base_image, spec.overlay_path, spec.disk_gb)
+        pubkeys = (
+            json.loads(row["authorized_keys"])
+            if row["authorized_keys"]
+            else [row["pubkey"]]
+        )
         user_data = render_user_data(
             hostname=row["name"],
             ssh_user=row["ssh_user"],
-            pubkey=row["pubkey"],
+            pubkeys=pubkeys,
             management_pubkey=_management_pubkey(self.settings),
             ports=json.loads(row["extra_ports"]),
         )

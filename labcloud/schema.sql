@@ -3,7 +3,19 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    session_epoch INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ssh_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    pubkey TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (user_id, fingerprint)
 );
 
 CREATE TABLE IF NOT EXISTS machines (
@@ -21,6 +33,7 @@ CREATE TABLE IF NOT EXISTS machines (
     vnc_port INTEGER,
     ssh_user TEXT NOT NULL,
     pubkey TEXT NOT NULL,
+    authorized_keys TEXT,
     pubkey_fingerprint TEXT,
     extra_ports TEXT NOT NULL DEFAULT '[]',
     domain_uuid TEXT,
@@ -86,6 +99,7 @@ CREATE TABLE IF NOT EXISTS app_meta (
 );
 
 CREATE INDEX IF NOT EXISTS idx_machines_owner ON machines(owner_id);
+CREATE INDEX IF NOT EXISTS idx_ssh_keys_user ON ssh_keys(user_id);
 CREATE INDEX IF NOT EXISTS idx_jobs_state_created ON jobs(state, created_at);
 CREATE INDEX IF NOT EXISTS idx_alerts_machine_check ON alerts(machine_id, "check");
 CREATE INDEX IF NOT EXISTS idx_console_tokens_expires ON console_tokens(expires_at);
