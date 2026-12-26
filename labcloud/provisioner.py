@@ -22,10 +22,13 @@ log = logging.getLogger(__name__)
 JOB_LEASE_S = 300
 DELETE_ATTEMPTS = 3
 RETRY_BACKOFF_S = 30
+READY_CHECK_TIMEOUT_S = 1
 
 
 def spec_from_row(row: sqlite3.Row, settings: Settings) -> MachineSpec:
     domain_uuid = row["domain_uuid"]
+    volume_path = row["volume_path"]
+    seed_path = row["seed_path"]
     return MachineSpec(
         uuid=domain_uuid,
         name=row["name"],
@@ -33,11 +36,20 @@ def spec_from_row(row: sqlite3.Row, settings: Settings) -> MachineSpec:
         ram_mb=row["ram_mb"],
         disk_gb=row["disk_gb"],
         ssh_port=row["ssh_port"],
-        overlay_path=settings.images_dir / f"{domain_uuid}.qcow2",
-        seed_path=settings.images_dir / f"{domain_uuid}-seed.iso",
+        overlay_path=(
+            Path(volume_path)
+            if volume_path
+            else settings.images_dir / f"{domain_uuid}.qcow2"
+        ),
+        seed_path=(
+            Path(seed_path)
+            if seed_path
+            else settings.images_dir / f"{domain_uuid}-seed.iso"
+        ),
         base_image=(
             settings.desktop_base if row["image"] == "desktop" else settings.base_image
         ),
+        vnc_password=row["vnc_password"] or "",
     )
 
 
@@ -60,6 +72,7 @@ class Provisioner:
         self.settings = settings
         self._now = now or (lambda: int(time.time()))
         self._wait_ready = wait_ready or guest_wait_ready
+        self._stopped_retry_at: dict[int, int] = {}
 
     def run_once(self) -> bool:
         job = repo.claim_next_job(self.conn, self._now(), JOB_LEASE_S)
@@ -78,14 +91,14 @@ class Provisioner:
         self._run_job(job)
         return True
 
-    def reconcile(self) -> None:
+    def reconcile(self, lease_s: int = JOB_LEASE_S) -> None:
         now = self._now()
         repo.set_meta(
             self.conn,
             "desktop_image_ready",
             "1" if self.settings.desktop_base.is_file() else "0",
         )
-        for job in repo.reclaim_stale_jobs(self.conn, now, JOB_LEASE_S):
+        for job in repo.reclaim_stale_jobs(self.conn, now, lease_s):
             if job["kind"] != "create":
                 self._requeue_stale_delete(job, now)
                 continue
@@ -101,12 +114,26 @@ class Provisioner:
                 # A delete requested during the stalled create owns the cleanup.
                 repo.finish_job(self.conn, job["id"], "cancelled", now)
                 continue
-            self._safe_compensate(
-                job, row, spec_from_row(row, self.settings), "stale create job"
-            )
+            spec = spec_from_row(row, self.settings)
+            try:
+                state = self.driver.state(spec)
+            except Exception:
+                log.warning("cannot read domain state for stale job %s", job["id"])
+                state = None
+            if state == "running":
+                try:
+                    self._await_guest(job, row, spec)
+                except Exception as error:
+                    self._safe_compensate(job, row, spec, str(error))
+                continue
+            self._safe_compensate(job, row, spec, "stale create job")
         for row in repo.list_machines(self.conn, None):
             if row["state"] == "running":
                 self._reconcile_running(row, now)
+            elif row["state"] == "stopped":
+                self._reconcile_stopped(row, now)
+            elif row["state"] == "creating":
+                self._reconcile_creating(row, now)
 
     def _requeue_stale_delete(self, job: sqlite3.Row, now: int) -> None:
         if job["attempts"] >= DELETE_ATTEMPTS:
@@ -146,6 +173,7 @@ class Provisioner:
                 self.driver.start(spec)
             except Exception as error:
                 repo.set_machine(self.conn, row["id"], "stopped", now, last_error=str(error))
+                self._stopped_retry_at[row["id"]] = now + RETRY_BACKOFF_S
                 return
             self._record_vnc_port(row, spec, now)
             return
@@ -153,11 +181,80 @@ class Provisioner:
             self.conn, row["id"], "failed", now, last_error=f"domain is {state}"
         )
 
+    def _reconcile_stopped(self, row: sqlite3.Row, now: int) -> None:
+        retry_at = self._stopped_retry_at.get(row["id"])
+        if retry_at is not None and now < retry_at:
+            return
+        spec = spec_from_row(row, self.settings)
+        try:
+            state = self.driver.state(spec)
+        except Exception:
+            log.warning(
+                "cannot read domain state for stopped machine %s", row["id"], exc_info=True
+            )
+            return
+        if state == "running":
+            self._record_vnc_port(row, spec, now)
+            return
+        if state == "stopped":
+            try:
+                self.driver.start(spec)
+            except Exception as error:
+                repo.set_machine(self.conn, row["id"], "stopped", now, last_error=str(error))
+                self._stopped_retry_at[row["id"]] = now + RETRY_BACKOFF_S
+                return
+            self._record_vnc_port(row, spec, now)
+            return
+        if state == "missing":
+            repo.set_machine(
+                self.conn, row["id"], "failed", now, last_error=f"domain is {state}"
+            )
+            return
+        log.warning("domain state %s for stopped machine %s; leaving it", state, row["id"])
+
+    def _reconcile_creating(self, row: sqlite3.Row, now: int) -> None:
+        spec = spec_from_row(row, self.settings)
+        try:
+            state = self.driver.state(spec)
+        except Exception:
+            log.warning(
+                "cannot read domain state for creating machine %s",
+                row["id"],
+                exc_info=True,
+            )
+            return
+        if state != "running":
+            return
+        try:
+            ready = self._wait_ready(
+                key_path=self.settings.management_key,
+                user=row["ssh_user"],
+                port=row["ssh_port"],
+                timeout_s=READY_CHECK_TIMEOUT_S,
+            )
+        except Exception:
+            log.warning(
+                "ready check failed for creating machine %s", row["id"], exc_info=True
+            )
+            return
+        if not ready:
+            return
+        current = repo.get_machine(self.conn, row["id"])
+        if current is None or current["state"] != "creating":
+            return
+        self._record_vnc_port(row, spec, now)
+
     def _record_vnc_port(
         self, row: sqlite3.Row, spec: MachineSpec, now: int
     ) -> None:
+        self._stopped_retry_at.pop(row["id"], None)
         repo.set_machine(
-            self.conn, row["id"], "running", now, vnc_port=self._vnc_port(spec)
+            self.conn,
+            row["id"],
+            "running",
+            now,
+            vnc_port=self._vnc_port(spec),
+            last_error=None,
         )
 
     def _vnc_port(self, spec: MachineSpec) -> int | None:
@@ -233,7 +330,7 @@ class Provisioner:
         if row is None:
             self._fail_orphan_job(job, f"machine {job['machine_id']} is gone")
             return
-        if row["state"] not in ("deleting", "running"):
+        if row["state"] not in ("deleting", "running", "stopped", "failed"):
             # Only request_delete queues delete jobs; anything else is bogus.
             self._fail_orphan_job(
                 job, f"machine {row['id']} is {row['state']}, not deleting"
@@ -300,6 +397,11 @@ class Provisioner:
         meta_data = render_meta_data(instance_id=spec.uuid, hostname=row["name"])
         build_seed_iso(user_data, meta_data, spec.seed_path)
         self.driver.create(spec)
+        self._finish(job, "done")
+
+    def _await_guest(
+        self, job: sqlite3.Row, row: sqlite3.Row, spec: MachineSpec
+    ) -> None:
         if not self._wait_ready(
             key_path=self.settings.management_key,
             user=row["ssh_user"],
@@ -316,7 +418,12 @@ class Provisioner:
             self._finish(job, "done")
             return
         repo.set_machine(
-            self.conn, row["id"], "running", self._now(), vnc_port=self._vnc_port(spec)
+            self.conn,
+            row["id"],
+            "running",
+            self._now(),
+            vnc_port=self._vnc_port(spec),
+            last_error=None,
         )
         self._finish(job, "done")
 
@@ -360,7 +467,7 @@ def main() -> None:
     settings = load_settings()
     conn = connect(settings.db_path)
     provisioner = Provisioner(conn, LibvirtDriver(), settings)
-    provisioner.reconcile()
+    provisioner.reconcile(lease_s=-1)
     provisioner.run_forever()
 
 

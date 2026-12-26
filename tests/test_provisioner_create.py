@@ -21,10 +21,13 @@ def test_create_job_provisions_and_marks_running(conn, settings, user_id, fake_s
     assert p.run_once() is True
 
     row = get_machine(conn, machine_id)
-    assert row["state"] == "running"
+    assert row["state"] == "creating"
     assert driver.created[0].ssh_port == 2201
     assert conn.execute("SELECT state FROM jobs").fetchone()[0] == "done"
     assert fake_storage["removed"] == []  # success removes nothing
+
+    p.reconcile()
+    assert get_machine(conn, machine_id)["state"] == "running"
 
 
 def test_create_failure_cleans_up_and_marks_failed(conn, settings, user_id, fake_storage):
@@ -45,18 +48,20 @@ def test_create_failure_cleans_up_and_marks_failed(conn, settings, user_id, fake
     assert sorted(fake_storage["removed"]) == sorted([overlay, seed])
 
 
-def test_create_timeout_fails_job(conn, settings, user_id, fake_storage):
+def test_create_returns_before_guest_is_ready(conn, settings, user_id, fake_storage):
     machine_id, job_id = make_machine(conn, user_id, "web-1")
     p = Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: False)
     assert p.run_once() is True
-    assert get_machine(conn, machine_id)["state"] == "failed"
-    assert "ready" in _job(conn, job_id)["error"]
+    assert get_machine(conn, machine_id)["state"] == "creating"
+    assert _job(conn, job_id)["state"] == "done"
+    p.reconcile()
+    assert get_machine(conn, machine_id)["state"] == "creating"
 
 
 def test_stale_create_job_is_compensated_not_retried(conn, settings, user_id, fake_storage):
     machine_id, job_id = make_machine(conn, user_id, "web-1")
     conn.execute("UPDATE jobs SET state='running', locked_at=0 WHERE id=?", (job_id,))
-    driver = FakeDriver()
+    driver = FakeDriver(state="missing")
     p = Provisioner(conn, driver, settings, now=lambda: 1000)
     p.reconcile()
     row = get_machine(conn, machine_id)
@@ -242,14 +247,18 @@ def test_run_forever_survives_a_failed_iteration(
 def test_create_records_vnc_port(conn, settings, user_id, fake_storage):
     machine_id, _ = make_machine(conn, user_id, "web-1")
     driver = FakeDriver(vnc_port=5907)
-    Provisioner(conn, driver, settings, wait_ready=lambda **kw: True).run_once()
+    p = Provisioner(conn, driver, settings, wait_ready=lambda **kw: True)
+    p.run_once()
+    p.reconcile()
     assert get_machine(conn, machine_id)["vnc_port"] == 5907
 
 
 def test_create_without_vnc_port_stores_null(conn, settings, user_id, fake_storage):
     machine_id, _ = make_machine(conn, user_id, "web-1")
     driver = FakeDriver(vnc_port=None)
-    Provisioner(conn, driver, settings, wait_ready=lambda **kw: True).run_once()
+    p = Provisioner(conn, driver, settings, wait_ready=lambda **kw: True)
+    p.run_once()
+    p.reconcile()
     assert get_machine(conn, machine_id)["vnc_port"] is None
 
 
@@ -268,7 +277,11 @@ def test_reconcile_sets_desktop_ready(conn, settings, tmp_path):
 
 def test_reconcile_records_vnc_port_of_running_machine(conn, settings, user_id, fake_storage):
     machine_id, _ = make_machine(conn, user_id, "web-1")
-    Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True).run_once()
+    p = Provisioner(
+        conn, FakeDriver(vnc_port=5907), settings, wait_ready=lambda **kw: True
+    )
+    p.run_once()
+    p.reconcile()
     conn.execute("UPDATE machines SET vnc_port = NULL WHERE id = ?", (machine_id,))
     Provisioner(conn, FakeDriver(vnc_port=5908), settings).reconcile()
     assert get_machine(conn, machine_id)["vnc_port"] == 5908
@@ -278,7 +291,11 @@ def test_reconcile_restarted_domain_records_new_vnc_port(
     conn, settings, user_id, fake_storage
 ):
     machine_id, _ = make_machine(conn, user_id, "web-1")
-    Provisioner(conn, FakeDriver(), settings, wait_ready=lambda **kw: True).run_once()
+    p = Provisioner(
+        conn, FakeDriver(vnc_port=5907), settings, wait_ready=lambda **kw: True
+    )
+    p.run_once()
+    p.reconcile()
     driver = FakeDriver(state="stopped", vnc_port=5909)
     Provisioner(conn, driver, settings).reconcile()
     row = get_machine(conn, machine_id)

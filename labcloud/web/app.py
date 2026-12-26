@@ -10,11 +10,14 @@ import sqlite3
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, WebSocket
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.websockets import WebSocketState
 
 from labcloud import repo
@@ -89,8 +92,12 @@ def _form_values(**fields: str) -> dict[str, str]:
         "ports": "",
         "pubkey": "",
     }
-    defaults.update(fields)
+    defaults.update({key: value for key, value in fields.items() if value})
     return defaults
+
+
+def _flash_url(path: str, message: str) -> str:
+    return f"{path}?flash={quote(message, safe='')}"
 
 
 def _whole_number(raw: str, label: str) -> int:
@@ -118,8 +125,18 @@ def _new_form_response(
     error: str | None = None,
     values: dict[str, str] | None = None,
     status_code: int = 200,
+    selected_key_ids: list[str] | None = None,
 ):
     desktop_ready = repo.get_meta(conn, "desktop_image_ready") == "1"
+    ssh_keys = repo.list_ssh_keys(conn, user["id"])
+    if selected_key_ids is None:
+        selected = {str(key["id"]) for key in ssh_keys}
+    else:
+        selected = {
+            str(value).strip()
+            for value in selected_key_ids
+            if str(value).strip().isdigit()
+        }
     return templates.TemplateResponse(
         request,
         "machine_new.html",
@@ -128,7 +145,8 @@ def _new_form_response(
             "page_title": "New machine",
             "sizes": size_options(desktop_ready),
             "values": values or _form_values(),
-            "ssh_keys": repo.list_ssh_keys(conn, user["id"]),
+            "ssh_keys": ssh_keys,
+            "selected_key_ids": selected,
             "error": error,
         },
         status_code=status_code,
@@ -138,7 +156,15 @@ def _new_form_response(
 def login_required(request: Request) -> sqlite3.Row:
     user = request.state.user
     if user is None:
-        raise HTTPException(status_code=303, detail="login required", headers={"Location": LOGIN_URL})
+        if "HX-Request" in request.headers:
+            raise HTTPException(
+                status_code=401,
+                detail="login required",
+                headers={"HX-Redirect": LOGIN_URL},
+            )
+        raise HTTPException(
+            status_code=303, detail="login required", headers={"Location": LOGIN_URL}
+        )
     return user
 
 
@@ -149,7 +175,9 @@ def admin_required(user: sqlite3.Row = Depends(login_required)) -> sqlite3.Row:
 
 
 def verify_csrf(request: Request, csrf: str | None = Form(None)) -> None:
-    if not csrf or not secrets.compare_digest(csrf, request.state.csrf):
+    if not csrf or not secrets.compare_digest(
+        csrf.encode("utf-8"), request.state.csrf.encode("utf-8")
+    ):
         raise HTTPException(status_code=400, detail="invalid CSRF token")
 
 
@@ -178,9 +206,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     configure_logging("web")
     settings = settings or load_settings()
     limiter = LoginLimiter()
-    app = FastAPI(title="LabCloud")
+    app = FastAPI(
+        title="LabCloud", openapi_url=None, docs_url=None, redoc_url=None
+    )
     app.state.settings = settings
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    def error_response(
+        request: Request,
+        status_code: int,
+        message: str,
+        headers: dict[str, str] | None = None,
+    ):
+        return templates.TemplateResponse(
+            request,
+            "error.html",
+            {
+                "user": getattr(request.state, "user", None),
+                "page_title": "Error",
+                "status_code": status_code,
+                "message": message,
+            },
+            status_code=status_code,
+            headers=headers or None,
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+        headers = dict(exc.headers or {})
+        location = None
+        for key in list(headers):
+            if key.lower() == "location":
+                location = headers.pop(key)
+        if exc.status_code == 303 and location:
+            return RedirectResponse(location, status_code=303, headers=headers or None)
+        message = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        return error_response(request, exc.status_code, message, headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_error(request: Request, exc: RequestValidationError):
+        return error_response(request, 400, "Invalid request.")
+
+    @app.exception_handler(OverflowError)
+    async def overflow_error(request: Request, exc: OverflowError):
+        return error_response(request, 400, "Invalid request.")
 
     @app.middleware("http")
     async def load_session(request: Request, call_next):
@@ -204,8 +273,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     and path not in ("/account/password", "/logout")
                     and not path.startswith("/static/")
                 ):
-                    return RedirectResponse("/account/password", status_code=303)
+                    redirect = RedirectResponse("/account/password", status_code=303)
+                    redirect.headers["X-Frame-Options"] = "DENY"
+                    return redirect
         response = await call_next(request)
+        response.headers["X-Frame-Options"] = "DENY"
         user = request.state.user
         log.info(
             "request",
@@ -250,13 +322,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         key = f"{_client_ip(request)}:{username}"
         now = int(time.time())
         if not limiter.allow(key, now):
-            raise HTTPException(status_code=429, detail="too many login attempts")
+            # One Argon2 run pads the refusal so timing does not reveal the limit.
+            try:
+                verify_password(password, DUMMY_PASSWORD_HASH)
+            except Exception:
+                pass
+            raise HTTPException(
+                status_code=429,
+                detail="Too many login attempts. Wait 5 minutes, then try again.",
+            )
+        limiter.fail(key, now)
 
         user = get_user_by_username(conn, username)
         password_hash = user["password_hash"] if user is not None else DUMMY_PASSWORD_HASH
         password_ok = verify_password(password, password_hash)
         if user is None or not password_ok:
-            limiter.fail(key, now)
+            add_audit(
+                conn,
+                user["id"] if user is not None else None,
+                "login_failed",
+                detail=_client_ip(request),
+            )
             return templates.TemplateResponse(
                 request,
                 "login.html",
@@ -281,8 +367,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/logout")
     def logout(
         _user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
         _csrf: None = Depends(verify_csrf),
     ):
+        repo.bump_session_epoch(conn, _user["id"])
         response = RedirectResponse(LOGIN_URL, status_code=303)
         response.delete_cookie(COOKIE_NAME)
         return response
@@ -341,7 +429,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             conn, user["id"], hash_password(new_password)
         )
         add_audit(conn, user["id"], "password_change")
-        response = RedirectResponse("/machines", status_code=303)
+        response = RedirectResponse(
+            _flash_url("/machines", "Password changed."), status_code=303
+        )
         _set_session_cookie(
             response, settings, user["id"], new_csrf_token(), epoch
         )
@@ -404,8 +494,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except (ValueError, repo.DuplicateKey) as exc:
             return keys_page(request, user, conn, error=str(exc), status_code=400)
-        add_audit(conn, user["id"], "key_add")
-        return RedirectResponse("/account/keys", status_code=303)
+        add_audit(conn, user["id"], "key_add", detail=fingerprint)
+        return RedirectResponse(
+            _flash_url("/account/keys", "SSH key added."), status_code=303
+        )
 
     @app.post("/account/keys/{key_id}/delete")
     def account_keys_delete(
@@ -415,11 +507,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _csrf: None = Depends(verify_csrf),
     ):
         try:
+            key_row = conn.execute(
+                "SELECT fingerprint FROM ssh_keys WHERE id = ? AND user_id = ?",
+                (key_id, user["id"]),
+            ).fetchone()
             repo.delete_ssh_key(conn, user_id=user["id"], key_id=key_id)
         except repo.NotFound:
             raise HTTPException(status_code=404, detail="key not found") from None
-        add_audit(conn, user["id"], "key_delete")
-        return RedirectResponse("/account/keys", status_code=303)
+        add_audit(
+            conn,
+            user["id"],
+            "key_delete",
+            detail=key_row["fingerprint"] if key_row is not None else None,
+        )
+        return RedirectResponse(
+            _flash_url("/account/keys", "SSH key removed."), status_code=303
+        )
 
     @app.get("/machines")
     def machines(
@@ -434,6 +537,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if is_admin
             else {}
         )
+        machine_ids = [row["id"] for row in rows]
+        alerts_by_machine: dict[int, list[dict[str, str]]] = {
+            machine_id: [] for machine_id in machine_ids
+        }
+        if machine_ids:
+            marks = ", ".join("?" for _ in machine_ids)
+            for alert in conn.execute(
+                'SELECT machine_id, "check", severity, detail FROM alerts'
+                f" WHERE state = 'firing' AND machine_id IN ({marks}) ORDER BY id",
+                machine_ids,
+            ):
+                alerts_by_machine[alert["machine_id"]].append(
+                    {
+                        "check": alert["check"],
+                        "severity": alert["severity"],
+                        "detail": alert["detail"] or "",
+                    }
+                )
         items = [
             {
                 "id": row["id"],
@@ -443,9 +564,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "ssh_port": row["ssh_port"],
                 "created": _created_label(row["created_at"]),
                 "owner": owners.get(row["owner_id"], ""),
+                "alerts": alerts_by_machine[row["id"]],
+                "ssh_unreachable": any(
+                    alert["check"] == "reachable"
+                    for alert in alerts_by_machine[row["id"]]
+                ),
             }
             for row in rows
         ]
+        poll_machines = any(
+            row["state"] in ("creating", "deleting") for row in rows
+        )
         return templates.TemplateResponse(
             request,
             "machines.html",
@@ -454,6 +583,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "page_title": "Machines",
                 "machines": items,
                 "is_admin": is_admin,
+                "poll_machines": poll_machines,
             },
         )
 
@@ -494,7 +624,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             clean_name = validate_machine_name(name)
             port_list = parse_ports(ports)
-            image = "base"
+            size = size or "small"
+            image = "desktop" if size == "desktop" else "base"
+            if image == "desktop" and repo.get_meta(conn, "desktop_image_ready") != "1":
+                raise ValueError("desktop size is not available")
             if dev_mode:
                 machine_size = validate_dev(
                     _whole_number(vcpu, "vCPU count"),
@@ -503,24 +636,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     port_list,
                 )
             else:
-                size = size or "small"
                 machine_size = resolve_size(size)
-                if size == "desktop" and repo.get_meta(conn, "desktop_image_ready") != "1":
-                    raise ValueError("desktop size is not available")
-                image = "desktop" if size == "desktop" else "base"
             selected = [int(k) for k in key_ids if k.strip().isdigit()]
+            rows = []
             if selected:
                 rows = repo.get_ssh_keys_by_ids(conn, user["id"], selected)
                 if len(rows) != len(set(selected)):
                     raise ValueError("Select from your own saved SSH keys")
-                key_line = rows[0]["pubkey"]
-                authorized_keys = [row["pubkey"] for row in rows]
-                fingerprint = ", ".join(row["fingerprint"] for row in rows)
-            elif pubkey.strip():
-                key_line, fingerprint = normalize_pubkey(pubkey.strip())
-                authorized_keys = [key_line]
-            else:
+            keys_by_fingerprint: dict[str, str] = {}
+            for row in rows:
+                keys_by_fingerprint.setdefault(row["fingerprint"], row["pubkey"])
+            if pubkey.strip():
+                pasted_line, pasted_fingerprint = normalize_pubkey(pubkey.strip())
+                keys_by_fingerprint.setdefault(pasted_fingerprint, pasted_line)
+            if not keys_by_fingerprint:
                 raise ValueError("Select at least one SSH key")
+            authorized_keys = list(keys_by_fingerprint.values())
+            key_line = authorized_keys[0]
+            fingerprint = ", ".join(keys_by_fingerprint)
             machine_id, _job_id = repo.create_machine(
                 conn,
                 owner_id=user["id"],
@@ -534,6 +667,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 now=int(time.time()),
                 image=image,
                 bypass_user_limit=user["role"] == "admin",
+                images_dir=settings.images_dir,
                 limits=repo.Limits(
                     per_user_limit=settings.per_user_limit,
                     ram_budget_mb=settings.guest_ram_budget_mb,
@@ -549,6 +683,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 f"{exc}. Adjust the value and try again.",
                 values,
                 400,
+                key_ids,
             )
         except repo.QuotaExceeded:
             return _new_form_response(
@@ -559,6 +694,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 " or the host RAM budget. Delete a machine, then try again.",
                 values,
                 400,
+                key_ids,
             )
         except repo.DuplicateMachineName:
             return _new_form_response(
@@ -569,6 +705,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 " including deleted machines. Choose another name.",
                 values,
                 400,
+                key_ids,
             )
         except repo.NoFreePort:
             return _new_form_response(
@@ -578,6 +715,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "No SSH port is free. Delete a machine to release a port, then try again.",
                 values,
                 400,
+                key_ids,
             )
 
         add_audit(conn, user["id"], "create", machine_id)
@@ -599,11 +737,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ).fetchall()
         ssh_host = settings.ssh_host or "localhost"
         ssh_command = (
-            f"ssh -i <your-key> {machine['ssh_user']}@{ssh_host}"
-            f" -p {machine['ssh_port']}"
+            f"ssh -p {machine['ssh_port']}"
+            f" -o HostKeyAlias=labcloud-{machine['id']}"
+            f" {machine['ssh_user']}@{ssh_host}"
             if machine["ssh_port"] is not None
             else ""
         )
+        ssh_unreachable = any(alert["check"] == "reachable" for alert in alerts)
         return templates.TemplateResponse(
             request,
             "machine_detail.html",
@@ -616,6 +756,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "extra_ports": _extra_ports(machine),
                 "ssh_command": ssh_command,
                 "ssh_host_warning": not bool(settings.ssh_host),
+                "ssh_unreachable": ssh_unreachable,
                 "alerts": alerts,
                 "is_admin": user["role"] == "admin",
                 "owner": owner["username"] if owner is not None else "unknown",
@@ -750,8 +891,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="machine not found")
         # Deleted rows stay visible here so the final poll renders a terminal
         # fragment and stops instead of looping on a 404.
+        headers = {}
+        if machine["state"] == "deleted":
+            headers["HX-Redirect"] = "/machines"
+        elif machine["state"] not in ("creating", "deleting"):
+            headers["HX-Refresh"] = "true"
         return templates.TemplateResponse(
-            request, "_status.html", {"user": user, "machine": machine}
+            request,
+            "_status.html",
+            {"user": user, "machine": machine},
+            headers=headers,
         )
 
     @app.post("/machines/{machine_id}/delete")
@@ -866,7 +1015,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 error=f"User {clean} already exists.",
                 status_code=400,
             )
-        add_audit(conn, user["id"], "user_create")
+        add_audit(conn, user["id"], "user_create", detail=clean)
         return users_page(
             request,
             user,
@@ -885,11 +1034,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target = repo.get_user(conn, target_id)
         if target is None:
             raise HTTPException(status_code=404, detail="user not found")
+        if target_id == user["id"]:
+            raise HTTPException(
+                status_code=400, detail="cannot reset your own password"
+            )
         otp = generate_one_time_password()
         repo.update_user_password(
             conn, target_id, hash_password(otp), must_change=True
         )
-        add_audit(conn, user["id"], "password_reset")
+        add_audit(conn, user["id"], "password_reset", detail=target["username"])
         return users_page(
             request,
             user,

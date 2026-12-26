@@ -1,0 +1,12 @@
+[Unit]
+Description=LabCloud VNC loopback firewall
+Before=labcloud-web.service
+
+[Service]
+Type=oneshot
+Environment=PYTHONNOUSERSITE=1
+ExecStart=/usr/sbin/nft -f /etc/labcloud/labcloud-vnc.nft
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

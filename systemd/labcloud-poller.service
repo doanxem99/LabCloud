@@ -9,6 +9,7 @@ User=labcloud
 Group=labcloud
 UMask=0002
 Environment=LABCLOUD_CONFIG=/etc/labcloud/config.toml
+Environment=PYTHONNOUSERSITE=1
 WorkingDirectory=/opt/labcloud
 ExecStart=/opt/labcloud/.venv/bin/python -m labcloud.poller
 Restart=always

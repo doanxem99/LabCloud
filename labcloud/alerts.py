@@ -9,7 +9,9 @@ from labcloud.guest import Probe
 
 DISK_WARN_PCT = 85
 DISK_CRIT_PCT = 92
+DISK_CLEAR_PCT = 80
 AUTH_WARN_FAILURES = 5
+AUTH_CLEAR_FAILURES = 2
 REPEAT_S = 21600
 
 
@@ -22,12 +24,14 @@ class AlertEvent:
     kind: str
 
 
-def _conditions(probe: Probe) -> tuple[dict[str, tuple[str, str]], set[str]]:
+def _conditions(
+    probe: Probe, firing: set[str] = frozenset()
+) -> tuple[dict[str, tuple[str | None, str]], set[str]]:
     """Return the active conditions and the checks the probe could actually read."""
     if not probe.reachable:
         return {"reachable": ("critical", probe.error or "host unreachable")}, {"reachable"}
 
-    current: dict[str, tuple[str, str]] = {}
+    current: dict[str, tuple[str | None, str]] = {}
     evaluated = {"reachable"}
 
     if probe.sshd_active is not None:
@@ -42,12 +46,19 @@ def _conditions(probe: Probe) -> tuple[dict[str, tuple[str, str]], set[str]]:
             current["disk"] = ("critical", f"disk {pct}% used")
         elif pct >= DISK_WARN_PCT:
             current["disk"] = ("warning", f"disk {pct}% used")
+        elif pct >= DISK_CLEAR_PCT and "disk" in firing:
+            current["disk"] = (None, f"disk {pct}% used")
 
     if probe.failed_logins is not None:
         evaluated.add("auth")
         if probe.failed_logins >= AUTH_WARN_FAILURES:
             current["auth"] = (
                 "warning",
+                f"{probe.failed_logins} failed logins in the last 10 minutes",
+            )
+        elif probe.failed_logins >= AUTH_CLEAR_FAILURES and "auth" in firing:
+            current["auth"] = (
+                None,
                 f"{probe.failed_logins} failed logins in the last 10 minutes",
             )
 
@@ -80,7 +91,6 @@ def evaluate(
     repeat_s: int = REPEAT_S,
 ) -> list[AlertEvent]:
     """Compare the probe to firing alerts and return the events to send."""
-    current, evaluated = _conditions(probe)
     events: list[AlertEvent] = []
 
     conn.execute("BEGIN IMMEDIATE")
@@ -94,6 +104,8 @@ def evaluate(
         by_check: dict[str, list[sqlite3.Row]] = {}
         for row in rows:
             by_check.setdefault(row["check"], []).append(row)
+
+        current, evaluated = _conditions(probe, set(by_check))
 
         for check, check_rows in by_check.items():
             if check not in evaluated:
@@ -113,6 +125,8 @@ def evaluate(
                 continue
 
             severity, detail = wanted
+            if severity is None:
+                severity = check_rows[0]["severity"]
             same = [row for row in check_rows if row["severity"] == severity]
             for row in check_rows:
                 if row["severity"] != severity:
@@ -125,6 +139,11 @@ def evaluate(
 
             if same:
                 row = same[0]
+                if row["detail"] != detail:
+                    conn.execute(
+                        "UPDATE alerts SET detail = ? WHERE id = ?",
+                        (detail, row["id"]),
+                    )
                 if row["last_sent"] is None or now - row["last_sent"] >= repeat_s:
                     conn.execute(
                         "UPDATE alerts SET last_sent = ?, detail = ? WHERE id = ?",
@@ -136,7 +155,7 @@ def evaluate(
                 events.append(AlertEvent(machine_id, check, severity, detail, "fire"))
 
         for check, (severity, detail) in current.items():
-            if check in by_check:
+            if check in by_check or severity is None:
                 continue
             _fire(conn, machine_id, check, severity, detail, now)
             events.append(AlertEvent(machine_id, check, severity, detail, "fire"))

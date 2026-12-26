@@ -54,7 +54,10 @@
     {% endif %}
   </div>
   {% if ssh_command %}
-  <pre class="command"><code>{{ ssh_command }}</code></pre>
+  <div class="command-row">
+    <pre class="command"><code id="ssh-command">{{ ssh_command }}</code></pre>
+    <button type="button" class="button button-secondary" data-copy-target="ssh-command">Copy</button>
+  </div>
   {% if ssh_host_warning %}
   <p class="callout">ssh_host is not configured; this localhost command only works on the host.</p>
   {% endif %}
@@ -94,10 +97,23 @@
 <section class="section section-danger">
   <h2>Delete</h2>
   <p>Deleting stops the machine and removes its disk. Its audit history stays.</p>
-  <form method="post" action="/machines/{{ machine['id'] }}/delete">
+  <form method="post" action="/machines/{{ machine['id'] }}/delete"
+        onsubmit="return confirm('Delete this machine and its disk? This cannot be undone.')">
     <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
     <button class="button-danger" type="submit">Delete machine</button>
   </form>
 </section>
 {% endif %}
+<script>
+  (function () {
+    var button = document.querySelector("[data-copy-target]");
+    if (!button) return;
+    button.addEventListener("click", function () {
+      var text = document.getElementById(button.dataset.copyTarget).textContent;
+      navigator.clipboard.writeText(text).then(function () {
+        button.textContent = "Copied";
+      });
+    });
+  })();
+</script>
 {% endblock %}

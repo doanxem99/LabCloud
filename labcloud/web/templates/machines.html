@@ -9,7 +9,7 @@
 </div>
 
 {% if machines %}
-<div class="table-wrap">
+<div id="machine-list" class="table-wrap"{% if poll_machines %} hx-get="/machines" hx-trigger="every 5s" hx-select="#machine-list" hx-swap="outerHTML"{% endif %}>
   <table class="data-table">
     <thead>
       <tr>
@@ -25,7 +25,15 @@
       {% for machine in machines %}
       <tr>
         <td><a href="/machines/{{ machine.id }}">{{ machine.name }}</a></td>
-        <td><span class="badge badge-{{ machine.state }}">{{ machine.state }}</span></td>
+        <td>
+          <span class="badge badge-{{ machine.state }}">{{ machine.state }}</span>
+          {% for alert in machine.alerts %}
+          <span class="badge severity-{{ alert.severity }}" title="{{ alert.detail }}">{{ alert.check }}</span>
+          {% endfor %}
+          {% if machine.state == "running" and machine.ssh_unreachable %}
+          <span class="status-note">Running, but SSH does not answer.</span>
+          {% endif %}
+        </td>
         <td>{{ machine.size }}</td>
         <td class="num">{{ machine.ssh_port if machine.ssh_port is not none else "none" }}</td>
         {% if is_admin %}<td>{{ machine.owner }}</td>{% endif %}

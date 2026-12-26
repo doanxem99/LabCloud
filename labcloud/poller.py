@@ -20,13 +20,15 @@ log = logging.getLogger(__name__)
 DETAIL_LIMIT = 500
 
 
-def format_event(machine: str, event: AlertEvent) -> str:
+def format_event(machine: str, event: AlertEvent, owner: str = "") -> str:
+    label = f"{owner}/{machine}" if owner else machine
+    check = "unreachable" if event.check == "reachable" else event.check
     if event.kind == "resolve":
-        return f"[LabCloud] {machine} {event.check}: recovered"
+        return f"[LabCloud] {label} {check}: recovered"
     detail = event.detail
     if len(detail) > DETAIL_LIMIT:
         detail = detail[:DETAIL_LIMIT] + "..."
-    return f"[LabCloud] {machine} {event.check}: {detail}"
+    return f"[LabCloud] {event.severity.upper()} {label} {check}: {detail}"
 
 
 class Poller:
@@ -43,18 +45,62 @@ class Poller:
         self._probe = probe
         self._notify = notifier
         self._now = now or (lambda: int(time.time()))
+        self._missing: set[int] = set()
+        self._pending: list[tuple[str, AlertEvent, str]] = []
+
+    def _deliver(self, machine: str, event: AlertEvent, owner: str) -> bool:
+        try:
+            delivered = self._notify(
+                self.settings, format_event(machine, event, owner)
+            )
+        except Exception:
+            log.exception("notifier failed for %s", machine)
+            return False
+        if not delivered:
+            log.warning("alert not delivered: machine %s %s", machine, event.check)
+            return False
+        return True
+
+    def _retry_pending(self) -> None:
+        if not self._pending:
+            return
+        pending, self._pending = self._pending, []
+        for item in pending:
+            if not self._deliver(*item):
+                self._pending.append(item)
 
     def run_once(self) -> int:
         """Check every running machine. One bad machine never stops the rest."""
         checked = 0
+        self._retry_pending()
         for row in repo.list_machines(self.conn, None):
-            if row["state"] != "running":
+            state = row["state"]
+            if state == "running":
+                probe = None
+            elif state in ("stopped", "failed") and row["ssh_port"] is not None:
+                probe = Probe(
+                    reachable=False,
+                    error=f"machine is {state}: {row['last_error'] or ''}",
+                )
+            else:
                 continue
             checked += 1
+            if probe is None:
+                try:
+                    probe = self._probe(
+                        self.settings.management_key, row["ssh_user"], row["ssh_port"]
+                    )
+                except Exception:
+                    log.exception("alert check failed for machine %s", row["id"])
+                    self._missing.add(row["id"])
+                    continue
+            if not probe.reachable:
+                if row["id"] not in self._missing:
+                    self._missing.add(row["id"])
+                    continue
+            else:
+                self._missing.discard(row["id"])
             try:
-                probe = self._probe(
-                    self.settings.management_key, row["ssh_user"], row["ssh_port"]
-                )
                 events = alerts.evaluate(
                     self.conn,
                     row["id"],
@@ -78,18 +124,9 @@ class Poller:
                         }
                     },
                 )
-                try:
-                    # shortcut: failed sends are not retried until alert_repeat_s, revisit when delivery guarantees matter
-                    delivered = self._notify(
-                        self.settings, format_event(row["name"], event)
-                    )
-                except Exception:
-                    log.exception("notifier failed for machine %s", row["id"])
-                    continue
-                if not delivered:
-                    log.warning(
-                        "alert not delivered: machine %s %s", row["name"], event.check
-                    )
+                item = (row["name"], event, row["ssh_user"])
+                if not self._deliver(*item):
+                    self._pending.append(item)
         return checked
 
     def run_forever(self) -> None:

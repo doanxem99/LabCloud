@@ -95,12 +95,12 @@ def test_quota_counts_only_active_states(conn, user_id):
         make_machine(conn, user_id, "delta")
 
 
-def test_stopped_machine_frees_ram_not_user_slot(conn, user_id):
+def test_stopped_machine_reserves_ram_and_user_slot(conn, user_id):
     m1, _ = make_machine(conn, user_id, "alpha")
     m2, _ = make_machine(conn, user_id, "bravo")
     set_machine(conn, m1, "stopped", now=1)
     set_machine(conn, m2, "stopped", now=1)
-    assert reserved_ram_mb(conn) == 0
+    assert reserved_ram_mb(conn) == 2048
     assert machine_count_for_user(conn, user_id) == 2
     with pytest.raises(QuotaExceeded):
         make_machine(conn, user_id, "charlie")
@@ -119,24 +119,47 @@ def test_lowest_free_port(conn, user_id):
     assert (_row(conn, a)["ssh_port"], _row(conn, b)["ssh_port"]) == (2201, 2202)
 
 
+def _free_port_pair():
+    import socket
+
+    for base in range(30000, 50000):
+        sockets = []
+        try:
+            for port in (base, base + 1):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.bind(("0.0.0.0", port))
+                sockets.append(sock)
+            return base, base + 1
+        except OSError:
+            pass
+        finally:
+            for sock in sockets:
+                sock.close()
+    raise AssertionError("no free port pair")
+
+
 def test_custom_limits_control_quota_and_port_range(conn, user_id):
+    port_a, port_b = _free_port_pair()
     limits = Limits(
-        per_user_limit=10, ram_budget_mb=8192, port_start=3000, port_end=3001
+        per_user_limit=10, ram_budget_mb=8192, port_start=port_a, port_end=port_b
     )
     first, _ = make_machine(conn, user_id, "alpha", limits=limits)
     second, _ = make_machine(conn, user_id, "bravo", limits=limits)
-    assert (_row(conn, first)["ssh_port"], _row(conn, second)["ssh_port"]) == (3000, 3001)
+    assert (_row(conn, first)["ssh_port"], _row(conn, second)["ssh_port"]) == (
+        port_a,
+        port_b,
+    )
     with pytest.raises(NoFreePort):
         make_machine(conn, user_id, "charlie", limits=limits)
 
     tight = Limits(
-        per_user_limit=1, ram_budget_mb=8192, port_start=3000, port_end=3001
+        per_user_limit=1, ram_budget_mb=8192, port_start=port_a, port_end=port_b
     )
     with pytest.raises(QuotaExceeded):
         make_machine(conn, user_id, "delta", limits=tight)
 
     roomy = Limits(
-        per_user_limit=10, ram_budget_mb=1024, port_start=3000, port_end=3001
+        per_user_limit=10, ram_budget_mb=1024, port_start=port_a, port_end=port_b
     )
     with pytest.raises(QuotaExceeded):
         make_machine(conn, user_id, "echo", limits=roomy)

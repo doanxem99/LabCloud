@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS machines (
     image TEXT NOT NULL DEFAULT 'base',
     ssh_port INTEGER UNIQUE,
     vnc_port INTEGER,
+    vnc_password TEXT,
     ssh_user TEXT NOT NULL,
     pubkey TEXT NOT NULL,
     authorized_keys TEXT,

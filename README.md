@@ -26,27 +26,38 @@ web user cannot. Images live in `/var/lib/libvirt/images/labcloud`.
 
 - Windows with WSL2 and an Ubuntu 24.04 distro.
 - Hardware virtualization exposed to WSL (`/dev/kvm` must exist).
-- systemd enabled in WSL: `[boot]` `systemd=true` in `.wslconfig`.
+- systemd enabled in WSL: `[boot]` `systemd=true` in `/etc/wsl.conf` inside
+  Ubuntu.
 - At least 8 GB of WSL RAM. The installer refuses below that. 10 GB is
   recommended because guests come out of the same pool.
 
-Create or edit `C:\Users\<you>\.wslconfig`:
+Create or edit `%UserProfile%\.wslconfig`:
 
 ```ini
 [wsl2]
 memory=10GB
 
+[general]
+instanceIdleTimeout=-1
+```
+
+Then create or edit `/etc/wsl.conf` inside Ubuntu:
+
+```ini
 [boot]
 systemd=true
 ```
 
-Then, in Windows PowerShell:
+`instanceIdleTimeout=-1` keeps WSL from shutting down when it looks idle. After
+changing either file, run this in Windows PowerShell:
 
 ```powershell
 wsl --shutdown
 ```
 
-Reopen Ubuntu 24.04. The new memory limit applies to the next WSL start.
+Warning: `wsl --shutdown` stops every WSL distro immediately, including running
+LabCloud VMs and services. Close or save work first. Reopen Ubuntu 24.04; the
+new memory limit, idle timeout and systemd setting apply to the next WSL start.
 
 ## Install
 
@@ -82,9 +93,11 @@ sudo bash -c '
 '
 ```
 
-The installer is idempotent: it keeps an existing config, management key and
-database, re-verifies the base image, updates `/opt/labcloud` from the current
-checkout, reinstalls the Python package, and restarts the units. It installs
+The installer is idempotent: it keeps an existing config, management key,
+database and base image, downloads and verifies the base image only when it is
+missing, updates `/opt/labcloud` from the current checkout, reinstalls the
+Python package, and restarts the units. An existing base image is never
+replaced. It installs
 `qemu-system-x86`, `qemu-utils`, `libvirt-daemon-system`, `libvirt-clients`,
 `genisoimage`, `python3-venv`, `python3-libvirt` and `passt` (the user-mode
 `portForward` backend used by libvirt 10).
@@ -125,9 +138,22 @@ qcow2 at `/var/lib/libvirt/images/labcloud/noble-desktop.qcow2`. It prints the
 path and size when done. Expect 10-20 minutes and about 4 GB of disk for the
 image; the 20 GB guest disk is sparse.
 
-The script is idempotent. An existing image is printed and left alone; delete it
-to rebuild. A failed run removes the temporary domain, overlay and seed ISO and
-exits non-zero.
+The script is idempotent. An existing image is printed and left alone; it never
+replaces the file at the default path. Running machines keep using the old
+image as their backing file, so do not delete or overwrite it while any VM
+created from it still exists. To rebuild, build under a new file name and keep
+the old image until those VMs are gone:
+
+```bash
+LABCLOUD_DESKTOP_IMAGE=/var/lib/libvirt/images/labcloud/noble-desktop-v2.qcow2 \
+  bash scripts/build-desktop-image.sh
+```
+
+Then set `[images] desktop` in `/etc/labcloud/config.toml` to the new path and
+restart the provisioner (`sudo systemctl restart labcloud-provisioner`). New
+Desktop machines use the new image; keep the old file until every machine
+created from it is deleted. A failed run removes the temporary domain, overlay
+and seed ISO and exits non-zero.
 
 The Desktop size appears in the web UI only after the provisioner's next
 reconcile cycle, which records `desktop_image_ready=1` when the file exists
@@ -203,10 +229,11 @@ Two files under `/etc/labcloud`:
 
 - `config.toml` (`0600`, owned by `labcloud`) is the full configuration read by
   the provisioner and the poller.
-- `web.toml` (`0640`, owned by `labcloud`) holds only the database path and the
-  session secret read by the web process. The installer regenerates it from
-  `config.toml` on every run, so the web process never sees the Telegram token
-  or the management key.
+- `web.toml` (`0640`, owned by `labcloud`) holds only what the web process
+  needs: the database path, session secret, `[network]`, `[quota]`
+  (`ram_budget_mb`, `per_user`) and `[ssh]` port bounds (`port_start`,
+  `port_end`). The installer regenerates it from `config.toml` on every run, so
+  the web process never sees the Telegram token or the management key.
 
 Sections and defaults in `config.toml`:
 
@@ -243,10 +270,12 @@ alert_repeat_s = 21600
 ```
 
 Restart the affected units after editing `config.toml`. Because the web process
-reads `web.toml`, changes to `[db] path` or `[web] session_secret` need a rerun
-of `scripts/install.sh` to rewrite it, followed by
-`sudo systemctl restart labcloud-web`. Changing `session_secret` logs every user
-out.
+reads `web.toml`, changes to `[db] path`, `[web] session_secret`, `[network]`,
+`[quota]` settings, or `[ssh]` `port_start`/`port_end` need a rerun of
+`scripts/install.sh` to rewrite `web.toml`, followed by
+`sudo systemctl restart labcloud-web` (restart the provisioner and poller too
+so they read the updated `config.toml`). Changing `session_secret` logs every
+user out.
 
 ## Tests
 
@@ -262,10 +291,19 @@ and the CLI. No test talks to libvirt or boots a guest.
 
 ## End-to-end test
 
-With the installer finished, the admin seeded, and the services running:
+With the installer finished, the admin seeded, and the services running, run
+as root with the admin password in `LABCLOUD_ADMIN_PASSWORD`:
 
 ```bash
-bash scripts/e2e.sh
+sudo bash -c '
+  read -rs -p "LabCloud admin password: " LABCLOUD_ADMIN_PASSWORD
+  echo
+  export LABCLOUD_ADMIN_PASSWORD
+  bash scripts/e2e.sh
+  status=$?
+  unset LABCLOUD_ADMIN_PASSWORD
+  exit $status
+'
 ```
 
 The script logs in, creates a machine, waits for it to become `running` within
@@ -400,6 +438,7 @@ The laptop is the server. On AC power, disable sleep and lid-close suspend:
 powercfg /change standby-timeout-ac 0
 powercfg /change hibernate-timeout-ac 0
 powercfg /setacvalueindex SCHEME_CURRENT 4f971e89-eebd-4455-a8de-9e59040e7347 5ca83367-6e45-459f-a27b-476b1d01c936 0
+powercfg /setactive SCHEME_CURRENT
 ```
 
 Add a Task Scheduler task at logon that starts WSL and the services:
@@ -426,8 +465,10 @@ sudo /usr/sbin/runuser -u labcloud -- env LABCLOUD_CONFIG=/etc/labcloud/config.t
   'from labcloud.config import load_settings; from labcloud.db import connect; print([r["username"] for r in connect(load_settings().db_path).execute("SELECT username FROM users")])'
 ```
 
-   Require that the output lists only `admin` and the people you invited. Remove
-   any `test*` account before continuing.
+   Require that the output lists only `admin` and the people you invited. There
+   is no delete-user action in the UI. For any `test*` account that exists,
+   open **Users** and use **Reset password** to replace its shared password and
+   sign out existing sessions, or remove the account before inviting anyone.
 3. As admin, open **Users**, type a username, and press **Create user**. The app
    shows a 20-character one-time password once. Pass it to the person through a
    private channel.
@@ -448,6 +489,18 @@ systemctl list-timers labcloud-backup.timer
 sudo systemctl start labcloud-backup.service
 ```
 
+Copy each fresh archive off-host to private encrypted storage that only you
+control, for example from another trusted machine:
+
+```bash
+scp <user>@<host>:/var/lib/labcloud/backups/<archive>.tar.gz ~/labcloud-backups/
+```
+
+The archive is mode `0600` and contains the full database and `config.toml`,
+including `session_secret` and any Telegram bot token. Keep every off-host copy
+private; do not place it in a shared folder, sync it to public cloud storage, or
+commit it to a repository.
+
 Restore by stopping the services, extracting the archive into a staging
 directory, then installing the two files to their real paths:
 
@@ -456,7 +509,7 @@ sudo systemctl stop labcloud-web labcloud-provisioner labcloud-poller
 sudo install -d -m 0700 /var/lib/labcloud/restore
 sudo tar -C /var/lib/labcloud/restore -xzf /var/lib/labcloud/backups/<archive>.tar.gz
 sudo rm -f /var/lib/labcloud/labcloud.db /var/lib/labcloud/labcloud.db-wal /var/lib/labcloud/labcloud.db-shm
-sudo install -o labcloud -g labcloud -m 0640 /var/lib/labcloud/restore/labcloud.db /var/lib/labcloud/labcloud.db
+sudo install -o labcloud -g labcloud -m 0660 /var/lib/labcloud/restore/labcloud.db /var/lib/labcloud/labcloud.db
 sudo install -o labcloud -g labcloud -m 0600 /var/lib/labcloud/restore/config.toml /etc/labcloud/config.toml
 sudo rm -rf /var/lib/labcloud/restore
 sudo systemctl start labcloud-provisioner labcloud-poller labcloud-web

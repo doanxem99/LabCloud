@@ -18,7 +18,8 @@ def test_add_list_and_delete_ssh_key(client, normal_user, conn):
         data={"name": "Laptop", "pubkey": TEST_PUBKEY, "csrf": csrf(client)},
         follow_redirects=False,
     )
-    assert r.status_code == 303 and r.headers["location"] == "/account/keys"
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/account/keys?flash=")
 
     listed = client.get("/account/keys").text
     assert "Laptop" in listed and "SHA256:" in listed

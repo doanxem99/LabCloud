@@ -45,6 +45,20 @@ def test_detail_disables_console_with_reason(client, seeded_user, stopped_machin
     assert "needs a running machine" not in no_vnc
 
 
+def test_console_page_passes_vnc_password_to_rfb(client, seeded_user, running_machine, conn):
+    conn.execute(
+        "UPDATE machines SET vnc_password = ? WHERE id = ?",
+        ("vnc-pass-1", running_machine),
+    )
+    login(client, "admin")
+    html = client.get(f"/machines/{running_machine}/console").text
+    assert 'credentials: { password: "vnc-pass-1" }' in html
+
+    conn.execute("UPDATE machines SET vnc_password = NULL WHERE id = ?", (running_machine,))
+    html = client.get(f"/machines/{running_machine}/console").text
+    assert 'credentials: { password: "" }' in html
+
+
 def test_console_page_points_at_websocket(client, seeded_user, running_machine):
     login(client, "admin")
     html = client.get(f"/machines/{running_machine}/console").text
@@ -53,7 +67,12 @@ def test_console_page_points_at_websocket(client, seeded_user, running_machine):
     assert "?token=" not in html
     assert "novnc/core/rfb.js" in html
     assert "labcloud-token." in html
-    assert "<canvas" in html
+    assert "<canvas" not in html
+    assert (
+        '<div id="console-canvas" class="console-frame" '
+        f'data-ws="/machines/{running_machine}/console/ws" '
+        'aria-label="Remote screen"></div>' in html
+    )
     assert re.search(r'const token = "[A-Za-z0-9_-]+";', html)
     assert client.get("/static/novnc/core/rfb.js").status_code == 200
     assert client.get("/static/novnc/vendor/pako/lib/zlib/inflate.js").status_code == 200

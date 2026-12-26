@@ -158,7 +158,8 @@ def test_forced_password_change_gate_and_first_change(client, conn):
         },
         follow_redirects=False,
     )
-    assert ok.status_code == 303 and ok.headers["location"] == "/machines"
+    assert ok.status_code == 303
+    assert ok.headers["location"].startswith("/machines?flash=")
     updated = get_user(conn, uid)
     assert updated["must_change_password"] == 0
     assert updated["session_epoch"] == 1
@@ -189,7 +190,8 @@ def test_voluntary_password_change_requires_current_password(client, normal_user
         },
         follow_redirects=False,
     )
-    assert ok.status_code == 303 and ok.headers["location"] == "/machines"
+    assert ok.status_code == 303
+    assert ok.headers["location"].startswith("/machines?flash=")
 
 
 def test_cookie_secure_follows_settings(settings, conn, seeded_user):
@@ -325,3 +327,21 @@ def test_admin_users_shows_must_change_flag_and_audit_tail_200(
 def test_user_cannot_reach_admin_audit(client, normal_user):
     login(client, "alice")
     assert client.get("/admin/audit").status_code == 403
+
+
+def test_admin_cannot_reset_own_password(client, seeded_user, conn):
+    from labcloud.repo import get_user
+
+    before = get_user(conn, seeded_user)
+    login(client, "admin")
+    page = client.get("/admin/users").text
+    assert f'/admin/users/{seeded_user}/reset-password' not in page
+    r = client.post(
+        f"/admin/users/{seeded_user}/reset-password",
+        data={"csrf": csrf(client)},
+    )
+    assert r.status_code == 400
+    after = get_user(conn, seeded_user)
+    assert after["password_hash"] == before["password_hash"]
+    assert after["session_epoch"] == before["session_epoch"]
+    assert after["must_change_password"] == before["must_change_password"]

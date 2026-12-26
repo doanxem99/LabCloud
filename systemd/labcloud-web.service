@@ -9,6 +9,7 @@ User=labcloud-web
 Group=labcloud
 UMask=0002
 Environment=LABCLOUD_CONFIG=/etc/labcloud/web.toml
+Environment=PYTHONNOUSERSITE=1
 WorkingDirectory=/opt/labcloud
 ExecStart=/opt/labcloud/.venv/bin/uvicorn labcloud.web.app:create_app --factory --host 127.0.0.1 --port 8000
 Restart=always

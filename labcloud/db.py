@@ -5,7 +5,7 @@ SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
 
 def connect(path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(path, isolation_level=None)
+    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -32,6 +32,8 @@ def migrate(conn: sqlite3.Connection) -> None:
         )
     if "vnc_port" not in cols:
         conn.execute("ALTER TABLE machines ADD COLUMN vnc_port INTEGER")
+    if "vnc_password" not in cols:
+        conn.execute("ALTER TABLE machines ADD COLUMN vnc_password TEXT")
     if "authorized_keys" not in cols:
         conn.execute("ALTER TABLE machines ADD COLUMN authorized_keys TEXT")
     ucols = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}

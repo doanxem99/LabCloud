@@ -24,7 +24,7 @@ step() {
 }
 
 [ "$(id -u)" -eq 0 ] || fail "run as root. Set LABCLOUD_ADMIN_PASSWORD first; see README.md"
-[ -d /run/systemd/system ] || fail "systemd is not running; set systemd=true under [boot] in .wslconfig, run wsl --shutdown, reopen WSL"
+[ -d /run/systemd/system ] || fail "systemd is not running; set [boot] systemd=true in /etc/wsl.conf inside Ubuntu, run wsl --shutdown from Windows, reopen WSL"
 [ "$REPO_DIR" != "$(realpath -m "$INSTALL_DIR")" ] || fail "run the installer from the git checkout, not from $INSTALL_DIR"
 
 read -r MEM_KB _ < <(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
@@ -33,10 +33,13 @@ if [ "$MEM_KB" -lt $((8 * 1024 * 1024)) ]; then
     cat >&2 <<EOF
 error: this WSL instance has ${MEM_MB} MB of RAM; LabCloud needs at least 8 GB.
 
-Edit C:\\Users\\ASUS\\.wslconfig so it contains:
+Edit %UserProfile%\.wslconfig so it contains:
 
 [wsl2]
 memory=10GB
+
+[general]
+instanceIdleTimeout=-1
 
 Then run wsl --shutdown from Windows, reopen WSL, and rerun this script.
 EOF
@@ -46,7 +49,7 @@ fi
 step "installing packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients \
+apt-get install -y nftables qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients \
     genisoimage python3-venv python3-libvirt passt curl openssh-client
 
 for tool in openssl ssh-keygen sha256sum; do
@@ -74,17 +77,25 @@ usermod -aG libvirt "$ADMIN_USER"
 install -d -o "$ADMIN_USER" -g "$ADMIN_USER" -m 2770 "$DATA_DIR"
 install -d -o "$ADMIN_USER" -g "$ADMIN_USER" -m 0750 "$CONF_DIR"
 install -d -o "$ADMIN_USER" -g "$ADMIN_USER" -m 0700 "$CONF_DIR/ssh"
-install -d -o "$ADMIN_USER" -g libvirt -m 2770 "$IMAGES_DIR"
+id -u libvirt-qemu >/dev/null 2>&1 || fail "user libvirt-qemu not found; install libvirt-daemon-system first"
+install -d -o libvirt-qemu -g libvirt -m 2770 "$IMAGES_DIR"
 
-step "downloading the Ubuntu 24.04 base image"
+step "checking the Ubuntu 24.04 base image"
 cd "$IMAGES_DIR"
-curl -fsSL --retry 3 -o SHA256SUMS "$IMAGE_URL/SHA256SUMS"
-if [ ! -f "$IMAGE_NAME" ] || ! sha256sum --ignore-missing -c SHA256SUMS >/dev/null 2>&1; then
-    rm -f "$IMAGE_NAME" "$IMAGE_NAME.part"
+if [ -f "$IMAGE_NAME" ]; then
+    echo "kept existing $IMAGE_NAME"
+else
+    curl -fsSL --retry 3 -o SHA256SUMS "$IMAGE_URL/SHA256SUMS"
     curl -fL --retry 3 -o "$IMAGE_NAME.part" "$IMAGE_URL/$IMAGE_NAME"
+    EXPECTED_SHA="$(awk -v name="$IMAGE_NAME" '$2 == name || $2 == "*" name { print $1; exit }' SHA256SUMS)"
+    [ -n "$EXPECTED_SHA" ] || fail "no checksum for $IMAGE_NAME in SHA256SUMS"
+    ACTUAL_SHA="$(sha256sum "$IMAGE_NAME.part" | awk '{ print $1 }')"
+    [ "$ACTUAL_SHA" = "$EXPECTED_SHA" ] \
+        || fail "checksum mismatch for $IMAGE_NAME; refusing to install it"
+    [ ! -e "$IMAGE_NAME" ] \
+        || fail "$IMAGE_NAME appeared while downloading; leaving it unchanged"
     mv "$IMAGE_NAME.part" "$IMAGE_NAME"
 fi
-sha256sum --ignore-missing -c SHA256SUMS
 chown root:root "$IMAGE_NAME"
 chmod 0444 "$IMAGE_NAME"
 
@@ -155,18 +166,31 @@ secret = data.get("web", {}).get("session_secret", "")
 db_path = data.get("db", {}).get("path", "/var/lib/labcloud/labcloud.db")
 if not secret:
     raise SystemExit(f"web.session_secret is required in {sys.argv[1]}")
-Path(sys.argv[2]).write_text(
-    "[db]\npath = "
-    + json.dumps(db_path)
-    + "\n\n[web]\nsession_secret = "
-    + json.dumps(secret)
-    + "\n\n[network]\nssh_host = "
-    + json.dumps(data.get("network", {}).get("ssh_host", ""))
-    + "\ncookie_secure = "
-    + json.dumps(bool(data.get("network", {}).get("cookie_secure", False)))
-    + "\n",
-    encoding="utf-8",
-)
+network = data.get("network", {})
+lines = [
+    "[db]",
+    f"path = {json.dumps(db_path)}",
+    "",
+    "[web]",
+    f"session_secret = {json.dumps(secret)}",
+    "",
+    "[network]",
+    f"ssh_host = {json.dumps(network.get('ssh_host', ''))}",
+    f"cookie_secure = {json.dumps(bool(network.get('cookie_secure', False)))}",
+]
+quota = data.get("quota", {})
+quota_keys = [key for key in ("ram_budget_mb", "per_user") if key in quota]
+if quota_keys:
+    lines.extend(["", "[quota]"])
+    for key in quota_keys:
+        lines.append(f"{key} = {json.dumps(quota[key])}")
+ssh = data.get("ssh", {})
+ssh_keys = [key for key in ("port_start", "port_end") if key in ssh]
+if ssh_keys:
+    lines.extend(["", "[ssh]"])
+    for key in ssh_keys:
+        lines.append(f"{key} = {json.dumps(ssh[key])}")
+Path(sys.argv[2]).write_text("\n".join(lines) + "\n", encoding="utf-8")
 PY
 )
 chown "$ADMIN_USER:$ADMIN_USER" "$WEB_CONFIG"
@@ -249,6 +273,8 @@ PY
 )
 
 step "installing systemd units"
+install -m 0644 "$REPO_DIR/systemd/labcloud-vnc.nft" /etc/labcloud/labcloud-vnc.nft
+install -m 0644 "$REPO_DIR/systemd/labcloud-firewall.service" /etc/systemd/system/
 install -m 0644 "$REPO_DIR/systemd/labcloud-web.service" /etc/systemd/system/
 install -m 0644 "$REPO_DIR/systemd/labcloud-provisioner.service" /etc/systemd/system/
 install -m 0644 "$REPO_DIR/systemd/labcloud-poller.service" /etc/systemd/system/
@@ -256,13 +282,13 @@ install -m 0644 "$REPO_DIR/systemd/labcloud-backup.service" /etc/systemd/system/
 install -m 0644 "$REPO_DIR/systemd/labcloud-backup.timer" /etc/systemd/system/
 install -d -o "$ADMIN_USER" -g "$ADMIN_USER" -m 0750 "$DATA_DIR/backups"
 systemctl daemon-reload
-systemctl enable libvirtd labcloud-provisioner labcloud-poller labcloud-web
+systemctl enable libvirtd labcloud-firewall labcloud-provisioner labcloud-poller labcloud-web
 systemctl enable --now labcloud-backup.timer
-systemctl restart libvirtd
-systemctl restart labcloud-provisioner labcloud-poller labcloud-web
+systemctl restart labcloud-firewall
+systemctl restart libvirtd labcloud-provisioner labcloud-poller labcloud-web
 
 deadline=$((SECONDS + 30))
-for unit in libvirtd labcloud-provisioner labcloud-poller labcloud-web; do
+for unit in libvirtd labcloud-firewall labcloud-provisioner labcloud-poller labcloud-web; do
     while ! systemctl is-active --quiet "$unit"; do
         if [ "$SECONDS" -ge "$deadline" ]; then
             fail "$unit is not active after 30s; inspect: journalctl -u $unit -n 50"

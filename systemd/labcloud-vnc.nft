@@ -1,0 +1,8 @@
+table inet labcloud
+delete table inet labcloud
+table inet labcloud {
+    chain output {
+        type filter hook output priority 0; policy accept;
+        oifname "lo" tcp dport 5900-5999 meta skuid != "labcloud-web" reject
+    }
+}

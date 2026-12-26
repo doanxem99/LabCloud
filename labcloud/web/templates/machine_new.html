@@ -45,7 +45,7 @@
     <p class="hint">Set vCPU, RAM, disk and extra ports yourself instead of using a size.</p>
   </div>
 
-  <fieldset class="field dev-fields" id="dev-fields"{% if not values.dev_mode %} hidden{% endif %}>
+  <fieldset class="field dev-fields" id="dev-fields"{% if not values.dev_mode %} hidden disabled{% endif %}>
     <legend>Developer limits</legend>
     <div class="field-row">
       <div class="field">
@@ -73,7 +73,7 @@
     <div class="key-options">
       {% for key in ssh_keys %}
       <label class="check">
-        <input type="checkbox" name="key_ids" value="{{ key.id }}">
+        <input type="checkbox" name="key_ids" value="{{ key.id }}"{% if key.id|string in selected_key_ids %} checked{% endif %}>
         <span>{{ key.name }} <code>{{ key.fingerprint }}</code></span>
       </label>
       {% endfor %}
@@ -91,7 +91,7 @@
     <textarea id="pubkey" name="pubkey" rows="3" autocomplete="off"
               spellcheck="false"
               hx-post="/keys/preview"
-              hx-trigger="change delay:400ms"
+              hx-trigger="input changed delay:400ms"
               hx-include="[name='csrf'],[name='pubkey']"
               hx-target="#key-preview"
               hx-swap="innerHTML"
@@ -122,7 +122,7 @@
     var toggle = document.getElementById("dev-mode");
     var panel = document.getElementById("dev-fields");
     function sync() {
-      panel.hidden = !toggle.checked;
+      panel.disabled = panel.hidden = !toggle.checked;
     }
     toggle.addEventListener("change", sync);
     sync();
