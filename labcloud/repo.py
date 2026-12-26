@@ -127,6 +127,19 @@ def update_user_password(
     return row["session_epoch"]
 
 
+def bump_session_epoch(conn: sqlite3.Connection, user_id: int) -> int:
+    """Bump the session epoch and return the new value. The caller commits."""
+    row = conn.execute(
+        "UPDATE users SET session_epoch = session_epoch + 1"
+        " WHERE id = ?"
+        " RETURNING session_epoch",
+        (user_id,),
+    ).fetchone()
+    if row is None:
+        raise NotFound(f"user {user_id} not found")
+    return row["session_epoch"]
+
+
 def get_user(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None:
     return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 

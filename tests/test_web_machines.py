@@ -289,16 +289,24 @@ def test_machine_detail_ssh_command_uses_ssh_host_or_localhost_warning(
     with TestClient(create_app(settings)) as c:
         login(c, "admin")
         html = c.get(f"/machines/{machine_id}").text
-        assert "ssh -i &lt;your-key&gt; dev@localhost -p 2201" in html or (
-            "ssh -i <your-key> dev@localhost -p 2201" in html
+        command = (
+            f"ssh -p 2201 -o HostKeyAlias=labcloud-{machine_id} dev@localhost"
         )
+        assert command in html
+        assert "-i &lt;your-key&gt;" not in html and "-i <your-key>" not in html
         assert "only works on the host" in html
+        assert ">Copy</button>" in html
+        assert 'data-copy-target="ssh-command"' in html
 
     settings.ssh_host = "labcloud-laptop.tailnet.ts.net"
     with TestClient(create_app(settings)) as c:
         login(c, "admin")
         html = c.get(f"/machines/{machine_id}").text
-        assert "dev@labcloud-laptop.tailnet.ts.net -p 2201" in html
+        command = (
+            f"ssh -p 2201 -o HostKeyAlias=labcloud-{machine_id}"
+            " dev@labcloud-laptop.tailnet.ts.net"
+        )
+        assert command in html
         assert "only works on the host" not in html
 
 

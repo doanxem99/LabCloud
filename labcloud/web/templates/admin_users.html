@@ -13,9 +13,10 @@
   <p><code data-one-time-password="{{ created_credentials.password }}">{{ created_credentials.password }}</code></p>
 </div>
 {% endif %}
-{% if error %}<p class="error">{{ error }}</p>{% endif %}
+{% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
 
-<form method="post" action="/admin/users" class="inline-form">
+<form method="post" action="/admin/users" class="inline-form"
+      onsubmit="this.querySelector('button[type=submit]').disabled = true">
   <label for="username">New username</label>
   <input id="username" name="username" autocomplete="off" required>
   <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
@@ -41,7 +42,8 @@
         <td>{% if account.must_change_password %}Must change{% else %}Active{% endif %}</td>
         <td class="num">{{ account.machines }}</td>
         <td>
-          <form method="post" action="/admin/users/{{ account.id }}/reset-password">
+          <form method="post" action="/admin/users/{{ account.id }}/reset-password"
+                onsubmit="return confirm('Reset the password for {{ account.username }}? Their current password and sessions will stop working.')">
             <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
             <button class="button-quiet" type="submit">Reset password</button>
           </form>

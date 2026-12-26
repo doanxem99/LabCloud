@@ -158,7 +158,8 @@ def test_forced_password_change_gate_and_first_change(client, conn):
         },
         follow_redirects=False,
     )
-    assert ok.status_code == 303 and ok.headers["location"] == "/machines"
+    assert ok.status_code == 303
+    assert ok.headers["location"].startswith("/machines?flash=")
     updated = get_user(conn, uid)
     assert updated["must_change_password"] == 0
     assert updated["session_epoch"] == 1
@@ -189,7 +190,8 @@ def test_voluntary_password_change_requires_current_password(client, normal_user
         },
         follow_redirects=False,
     )
-    assert ok.status_code == 303 and ok.headers["location"] == "/machines"
+    assert ok.status_code == 303
+    assert ok.headers["location"].startswith("/machines?flash=")
 
 
 def test_cookie_secure_follows_settings(settings, conn, seeded_user):

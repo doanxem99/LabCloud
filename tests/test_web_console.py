@@ -67,7 +67,12 @@ def test_console_page_points_at_websocket(client, seeded_user, running_machine):
     assert "?token=" not in html
     assert "novnc/core/rfb.js" in html
     assert "labcloud-token." in html
-    assert "<canvas" in html
+    assert "<canvas" not in html
+    assert (
+        '<div id="console-canvas" class="console-frame" '
+        f'data-ws="/machines/{running_machine}/console/ws" '
+        'aria-label="Remote screen"></div>' in html
+    )
     assert re.search(r'const token = "[A-Za-z0-9_-]+";', html)
     assert client.get("/static/novnc/core/rfb.js").status_code == 200
     assert client.get("/static/novnc/vendor/pako/lib/zlib/inflate.js").status_code == 200

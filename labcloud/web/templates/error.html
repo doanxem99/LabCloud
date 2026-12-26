@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Error {{ status_code }}</h1>
+<p class="form-error" role="alert">{{ message }}</p>
+<p><a class="button" href="/machines">Back to machines</a></p>
+{% endblock %}
