@@ -1,4 +1,6 @@
+import resource
 import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,6 +8,7 @@ from pathlib import Path
 from labcloud.cloudinit import DEFAULT_READY_PATH
 
 POLL_INTERVAL_S = 2
+MAX_OUTPUT_BYTES = 64 * 1024
 
 # Fixed script, no user input. Each metric prints one KEY=value line.
 # A missing or unreadable source prints "unknown" or nothing, never 0.
@@ -17,7 +20,11 @@ PROBE_SCRIPT = "\n".join(
         "if id -nG | grep -qw systemd-journal"
         " && journalctl -u ssh --since '-10 min' --no-pager -q >/dev/null 2>&1; then "
         "echo FAILS=$(journalctl -u ssh --since '-10 min' --no-pager -q 2>/dev/null"
-        " | grep -cE 'Failed publickey|Invalid user|Connection closed by authenticating user'"
+        " | grep -cE 'Failed publickey|Invalid user"
+        "|Connection closed by authenticating user"
+        "|Disconnected from authenticating user"
+        "|Disconnecting authenticating user"
+        "|Connection reset by authenticating user'"
         " || true); "
         "else echo FAILS=unknown; fi",
     ]
@@ -50,20 +57,34 @@ def ssh_run(
         "UserKnownHostsFile=/dev/null",
         "-o",
         "ConnectTimeout=3",
+        "-o",
+        "LogLevel=ERROR",
         f"{user}@127.0.0.1",
         command,
     ]
-    try:
-        proc = subprocess.run(
-            args,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
+
+    def _limit_output() -> None:
+        resource.setrlimit(
+            resource.RLIMIT_FSIZE, (MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES)
         )
-    except subprocess.TimeoutExpired:
-        return 255, "", f"ssh timed out after {timeout_s}s"
-    return proc.returncode, proc.stdout, proc.stderr
+
+    with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+        try:
+            proc = subprocess.run(
+                args,
+                stdout=out_file,
+                stderr=err_file,
+                timeout=timeout_s,
+                check=False,
+                preexec_fn=_limit_output,
+            )
+        except subprocess.TimeoutExpired:
+            return 255, "", f"ssh timed out after {timeout_s}s"
+        out_file.seek(0)
+        err_file.seek(0)
+        out = out_file.read(MAX_OUTPUT_BYTES).decode("utf-8", errors="replace")
+        err = err_file.read(MAX_OUTPUT_BYTES).decode("utf-8", errors="replace")
+    return proc.returncode, out, err
 
 
 def wait_ready(key_path: Path, user: str, port: int, timeout_s: int) -> bool:

@@ -18,16 +18,21 @@ class LibvirtDriver:
             raise RuntimeError(f"cannot connect to libvirt at {_URI}")
         self._states = {
             libvirt.VIR_DOMAIN_RUNNING: "running",
-            libvirt.VIR_DOMAIN_BLOCKED: "stopped",
-            libvirt.VIR_DOMAIN_PAUSED: "stopped",
-            libvirt.VIR_DOMAIN_SHUTDOWN: "stopped",
             libvirt.VIR_DOMAIN_SHUTOFF: "stopped",
             libvirt.VIR_DOMAIN_CRASHED: "stopped",
-            libvirt.VIR_DOMAIN_PMSUSPENDED: "stopped",
         }
 
+    def _conn_live(self):
+        try:
+            self._conn.getLibVersion()
+        except self._libvirt.libvirtError:
+            self._conn = self._libvirt.open(_URI)
+            if self._conn is None:
+                raise RuntimeError(f"cannot connect to libvirt at {_URI}") from None
+        return self._conn
+
     def create(self, spec: MachineSpec) -> None:
-        domain = self._conn.defineXML(domain_xml(spec))
+        domain = self._conn_live().defineXML(domain_xml(spec))
         if domain is None:
             raise RuntimeError(f"libvirt refused to define domain {spec.name}")
         try:
@@ -46,8 +51,14 @@ class LibvirtDriver:
             return
         try:
             domain.destroy()
-        except self._libvirt.libvirtError:
-            pass  # already stopped
+        except self._libvirt.libvirtError as error:
+            if domain.state()[0] not in (
+                self._libvirt.VIR_DOMAIN_SHUTOFF,
+                self._libvirt.VIR_DOMAIN_CRASHED,
+            ):
+                raise RuntimeError(
+                    f"cannot destroy domain {spec.name}: {error}"
+                ) from error
         domain.undefineFlags(
             self._libvirt.VIR_DOMAIN_UNDEFINE_NVRAM
             | self._libvirt.VIR_DOMAIN_UNDEFINE_MANAGED_SAVE
@@ -84,7 +95,7 @@ class LibvirtDriver:
 
     def _lookup(self, spec: MachineSpec):
         try:
-            return self._conn.lookupByUUIDString(spec.uuid)
+            return self._conn_live().lookupByUUIDString(spec.uuid)
         except self._libvirt.libvirtError as error:
             if error.get_error_code() == self._libvirt.VIR_ERR_NO_DOMAIN:
                 return None

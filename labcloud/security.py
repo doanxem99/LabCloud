@@ -1,5 +1,6 @@
 import secrets
 import string
+import threading
 import time
 
 from argon2 import PasswordHasher
@@ -17,15 +18,18 @@ def generate_one_time_password(length: int = OTP_LENGTH) -> str:
     return "".join(secrets.choice(OTP_ALPHABET) for _ in range(length))
 
 _hasher = PasswordHasher()
+_hash_slots = threading.BoundedSemaphore(4)
 
 
 def hash_password(password: str) -> str:
-    return _hasher.hash(password)
+    with _hash_slots:
+        return _hasher.hash(password)
 
 
 def verify_password(password: str, password_hash: str) -> bool:
     try:
-        return _hasher.verify(password_hash, password)
+        with _hash_slots:
+            return _hasher.verify(password_hash, password)
     except (VerificationError, InvalidHashError):
         return False
 

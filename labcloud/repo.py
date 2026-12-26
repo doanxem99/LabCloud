@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
+import socket
 import sqlite3
 import time
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 from labcloud.config import (
     DEFAULT_GUEST_RAM_BUDGET_MB,
@@ -19,7 +21,7 @@ from labcloud.config import (
 from labcloud.validate import MachineSize
 
 QUOTA_STATES = ("creating", "running", "stopped")
-RAM_STATES = ("creating", "running")
+RAM_STATES = ("creating", "running", "stopped")
 CLOSED_STATES = ("deleting", "deleted")
 
 
@@ -164,6 +166,18 @@ def reserved_ram_mb(conn: sqlite3.Connection) -> int:
     return conn.execute(sql, RAM_STATES).fetchone()[0]
 
 
+def _port_bindable(port: int) -> bool:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", port))
+    except OSError:
+        return False
+    finally:
+        sock.close()
+    return True
+
+
 def _find_free_port(conn: sqlite3.Connection, limits: Limits) -> int | None:
     used = {
         row["ssh_port"]
@@ -173,7 +187,7 @@ def _find_free_port(conn: sqlite3.Connection, limits: Limits) -> int | None:
         (
             port
             for port in range(limits.port_start, limits.port_end + 1)
-            if port not in used
+            if port not in used and _port_bindable(port)
         ),
         None,
     )
@@ -194,6 +208,9 @@ def create_machine(
     image: str = "base",
     bypass_user_limit: bool = False,
     limits: Limits | None = None,
+    images_dir: Path | None = None,
+    volume_path: str | Path | None = None,
+    seed_path: str | Path | None = None,
 ) -> tuple[int, int]:
     limits = limits or Limits()
     conn.execute("BEGIN IMMEDIATE")
@@ -214,11 +231,17 @@ def create_machine(
             raise NoFreePort(
                 f"no free SSH port in {limits.port_start}-{limits.port_end}"
             )
+        domain_uuid = str(uuid.uuid4())
+        if images_dir is not None:
+            if volume_path is None:
+                volume_path = Path(images_dir) / f"{domain_uuid}.qcow2"
+            if seed_path is None:
+                seed_path = Path(images_dir) / f"{domain_uuid}-seed.iso"
         machine_id = conn.execute(
             "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, image,"
             " ssh_port, vnc_password, ssh_user, pubkey, authorized_keys, pubkey_fingerprint,"
-            " extra_ports, domain_uuid, autostart, created_at)"
-            " VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            " extra_ports, domain_uuid, volume_path, seed_path, autostart, created_at)"
+            " VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
             (
                 owner_id,
                 name,
@@ -233,7 +256,9 @@ def create_machine(
                 json.dumps(authorized_keys if authorized_keys is not None else [pubkey]),
                 fingerprint,
                 json.dumps(ports),
-                str(uuid.uuid4()),
+                domain_uuid,
+                str(volume_path) if volume_path is not None else None,
+                str(seed_path) if seed_path is not None else None,
                 now,
             ),
         ).lastrowid
@@ -423,10 +448,11 @@ def add_audit(
     action: str,
     machine_id: int | None = None,
     now: int | None = None,
+    detail: str | None = None,
 ) -> None:
     conn.execute(
-        "INSERT INTO audit (user_id, action, machine_id, at) VALUES (?, ?, ?, ?)",
-        (user_id, action, machine_id, _now(now)),
+        "INSERT INTO audit (user_id, action, machine_id, at, detail) VALUES (?, ?, ?, ?, ?)",
+        (user_id, action, machine_id, _now(now), detail),
     )
 
 
@@ -457,6 +483,7 @@ def create_console_token(
 ) -> str:
     """Store a single-use token hash and return the plaintext. The caller commits."""
     token = secrets.token_urlsafe(32)
+    conn.execute("DELETE FROM console_tokens WHERE expires_at <= ?", (now,))
     conn.execute(
         "INSERT INTO console_tokens (token_hash, machine_id, user_id, created_at, expires_at)"
         " VALUES (?, ?, ?, ?, ?)",

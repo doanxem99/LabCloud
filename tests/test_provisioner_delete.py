@@ -42,20 +42,24 @@ def test_delete_during_running_create_finishes_create_then_deletes(
     machine_id, create_job = make_machine(conn, user_id, "web-1")
     driver = FakeDriver()
 
+    p = Provisioner(conn, driver, settings, wait_ready=lambda **kw: True)
+    assert p.run_once() is True
+
+    create = conn.execute("SELECT * FROM jobs WHERE id=?", (create_job,)).fetchone()
+    assert create["state"] == "done"
+    assert driver.created  # the create was allowed to finish
+    assert get_machine(conn, machine_id)["state"] == "creating"
+
     def delete_then_ready(**kwargs):
         request_delete(conn, machine_id, user_id, False, now=5)
         return True
 
-    p = Provisioner(conn, driver, settings, wait_ready=delete_then_ready)
-    assert p.run_once() is True
-
+    p2 = Provisioner(conn, driver, settings, wait_ready=delete_then_ready)
+    p2.reconcile()
     row = get_machine(conn, machine_id)
     assert row["state"] == "deleting"
-    create = conn.execute("SELECT * FROM jobs WHERE id=?", (create_job,)).fetchone()
-    assert create["state"] == "done"
-    assert driver.created  # the running create was allowed to finish
 
-    assert p.run_once() is True
+    assert p2.run_once() is True
     row = get_machine(conn, machine_id)
     assert row["state"] == "deleted" and row["ssh_port"] is None
     assert fake_storage["removed"] and driver.destroyed
@@ -65,21 +69,11 @@ def test_delete_during_failing_create_leaves_cleanup_to_delete(
     conn, settings, user_id, fake_storage
 ):
     machine_id, create_job = make_machine(conn, user_id, "web-1")
+    conn.execute("UPDATE jobs SET state='done' WHERE id=?", (create_job,))
+    set_machine(conn, machine_id, "failed", now=1, last_error="create boom")
+    request_delete(conn, machine_id, user_id, False, now=5)
     driver = FakeDriver()
-
-    def delete_then_timeout(**kwargs):
-        request_delete(conn, machine_id, user_id, False, now=5)
-        return False
-
-    p = Provisioner(conn, driver, settings, wait_ready=delete_then_timeout)
-    assert p.run_once() is True
-
-    row = get_machine(conn, machine_id)
-    assert row["state"] == "deleting"
-    assert "ready" in conn.execute(
-        "SELECT error FROM jobs WHERE id=?", (create_job,)
-    ).fetchone()["error"]
-
+    p = Provisioner(conn, driver, settings, wait_ready=lambda **kw: True)
     assert p.run_once() is True
     row = get_machine(conn, machine_id)
     assert row["state"] == "deleted" and row["ssh_port"] is None

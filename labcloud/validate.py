@@ -7,7 +7,27 @@ RAM_RANGE = (512, 6144)
 DISK_RANGE = (8, 40)
 MAX_EXTRA_PORTS = 8
 PORT_RANGE = (1, 65535)
-RESERVED_USERNAMES = frozenset({"root", "labcloud"})
+RESERVED_USERNAMES = frozenset(
+    {
+        "root",
+        "labcloud",
+        "daemon",
+        "bin",
+        "sys",
+        "sync",
+        "games",
+        "man",
+        "mail",
+        "news",
+        "uucp",
+        "proxy",
+        "www-data",
+        "backup",
+        "list",
+        "irc",
+        "nobody",
+    }
+)
 CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 

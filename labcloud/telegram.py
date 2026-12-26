@@ -27,12 +27,16 @@ def send_telegram(settings: Settings, text: str) -> bool:
             json={"chat_id": chat_id, "text": text},
             timeout=TIMEOUT_S,
         )
-        ok = response.json().get("ok") is True
+        payload = response.json()
+        ok = payload.get("ok") is True
     except Exception as error:
         log.error("telegram failed: %s", error)
         return False
     if not ok:
-        log.error("telegram failed: api rejected the message")
+        log.error(
+            "telegram failed: %s",
+            payload.get("description") or "api rejected the message",
+        )
         return False
     log.info("telegram sent")
     return True

@@ -6,4 +6,5 @@ After=labcloud-web.service
 Type=oneshot
 User=labcloud
 Group=labcloud
+Environment=PYTHONNOUSERSITE=1
 ExecStart=/opt/labcloud/scripts/backup.sh

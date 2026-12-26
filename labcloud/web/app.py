@@ -326,12 +326,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=429,
                 detail="Too many login attempts. Wait 5 minutes, then try again.",
             )
+        limiter.fail(key, now)
 
         user = get_user_by_username(conn, username)
         password_hash = user["password_hash"] if user is not None else DUMMY_PASSWORD_HASH
         password_ok = verify_password(password, password_hash)
         if user is None or not password_ok:
-            limiter.fail(key, now)
+            add_audit(
+                conn,
+                user["id"] if user is not None else None,
+                "login_failed",
+                detail=_client_ip(request),
+            )
             return templates.TemplateResponse(
                 request,
                 "login.html",
@@ -483,7 +489,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except (ValueError, repo.DuplicateKey) as exc:
             return keys_page(request, user, conn, error=str(exc), status_code=400)
-        add_audit(conn, user["id"], "key_add")
+        add_audit(conn, user["id"], "key_add", detail=fingerprint)
         return RedirectResponse(
             _flash_url("/account/keys", "SSH key added."), status_code=303
         )
@@ -496,10 +502,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         _csrf: None = Depends(verify_csrf),
     ):
         try:
+            key_row = conn.execute(
+                "SELECT fingerprint FROM ssh_keys WHERE id = ? AND user_id = ?",
+                (key_id, user["id"]),
+            ).fetchone()
             repo.delete_ssh_key(conn, user_id=user["id"], key_id=key_id)
         except repo.NotFound:
             raise HTTPException(status_code=404, detail="key not found") from None
-        add_audit(conn, user["id"], "key_delete")
+        add_audit(
+            conn,
+            user["id"],
+            "key_delete",
+            detail=key_row["fingerprint"] if key_row is not None else None,
+        )
         return RedirectResponse(
             _flash_url("/account/keys", "SSH key removed."), status_code=303
         )
@@ -647,6 +662,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 now=int(time.time()),
                 image=image,
                 bypass_user_limit=user["role"] == "admin",
+                images_dir=settings.images_dir,
                 limits=repo.Limits(
                     per_user_limit=settings.per_user_limit,
                     ram_budget_mb=settings.guest_ram_budget_mb,
@@ -994,7 +1010,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 error=f"User {clean} already exists.",
                 status_code=400,
             )
-        add_audit(conn, user["id"], "user_create")
+        add_audit(conn, user["id"], "user_create", detail=clean)
         return users_page(
             request,
             user,
@@ -1017,7 +1033,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         repo.update_user_password(
             conn, target_id, hash_password(otp), must_change=True
         )
-        add_audit(conn, user["id"], "password_reset")
+        add_audit(conn, user["id"], "password_reset", detail=target["username"])
         return users_page(
             request,
             user,

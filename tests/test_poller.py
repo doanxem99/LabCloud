@@ -17,15 +17,15 @@ LIMIT = 4096
 def test_format_event_bounds_long_detail():
     event = AlertEvent(1, "reachable", "critical", "x" * 5000, "fire")
     text = format_event("a", event)
-    assert text.startswith("[LabCloud] a reachable: ")
+    assert text.startswith("[LabCloud] CRITICAL a unreachable: ")
     assert len(text) <= LIMIT
     assert text.endswith("...")
-    assert len(text) == len("[LabCloud] a reachable: ") + 503
+    assert len(text) == len("[LabCloud] CRITICAL a unreachable: ") + 503
 
 
 def test_format_event_keeps_short_detail():
     event = AlertEvent(1, "disk", "warning", "disk 90% used", "fire")
-    assert format_event("a", event) == "[LabCloud] a disk: disk 90% used"
+    assert format_event("a", event) == "[LabCloud] WARNING a disk: disk 90% used"
 
 
 class FakeResponse:
@@ -49,8 +49,8 @@ def test_poller_probes_only_running_and_notifies(conn, settings, user_id):
         notifier=lambda s, text: sent.append(text) or True,
         now=lambda: 100,
     )
-    assert p.run_once() == 1
-    assert sent == ["[LabCloud] a disk: disk 95% used"]
+    assert p.run_once() == 2
+    assert sent == ["[LabCloud] CRITICAL dev/a disk: disk 95% used"]
 
 
 def test_resolve_message_format(conn, settings, user_id):
@@ -73,7 +73,7 @@ def test_resolve_message_format(conn, settings, user_id):
         now=lambda: 200,
     )
     healthy.run_once()
-    assert sent[-1] == "[LabCloud] a disk: recovered"
+    assert sent[-1] == "[LabCloud] dev/a disk: recovered"
 
 
 def test_alert_transitions_are_logged(conn, settings, user_id, caplog):
@@ -135,7 +135,7 @@ def test_poller_passes_alert_repeat(conn, settings, user_id):
     )
     p.run_once()
     p.run_once()
-    assert sent == ["[LabCloud] a disk: disk 95% used"] * 2
+    assert sent == ["[LabCloud] CRITICAL dev/a disk: disk 95% used"] * 2
 
 
 def test_poller_keeps_going_when_probe_fails(conn, settings, user_id):
@@ -161,7 +161,7 @@ def test_poller_keeps_going_when_probe_fails(conn, settings, user_id):
     )
     assert p.run_once() == 2
     assert len(probed) == 2
-    assert sent == ["[LabCloud] b reachable: host unreachable"]
+    assert sent == []
 
 
 def test_notifier_failure_does_not_crash(conn, settings, user_id):
@@ -276,6 +276,7 @@ def test_send_telegram_rejected_message_logs_failed(settings, monkeypatch, caplo
     with caplog.at_level(logging.INFO, logger="labcloud.telegram"):
         assert send_telegram(settings, "hello") is False
     assert "telegram failed" in caplog.text
+    assert "api rejected the message" in caplog.text
 
 
 def test_send_telegram_swallows_exceptions(settings, monkeypatch, caplog):
