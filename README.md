@@ -194,6 +194,44 @@ are not forwarded to the host; only the SSH port is reachable. Delete a machine
 from its page; the port and disk are released only after the domain and files
 are gone.
 
+### Machine controls and quota
+
+Each machine page has **Stop**, **Start** and **Restart** buttons. Stop keeps the
+disk and frees the machine's RAM for other machines; Start checks the RAM budget
+first and refuses with a quota error when the machine would not fit. A stopped
+machine is no longer probed and sends no alerts. Failed machines offer **Create
+again**, which frees the name and reopens the form prefilled. Deleted machine
+rows are renamed to `<name>-<id>` so the name can be reused.
+
+Machines and the New machine page show `You use N of 2 machines. X of 8 GB RAM
+is free.` Sizes that do not fit the free RAM are disabled in the form; the
+server rechecks the quota on submit.
+
+The machine list shows the last poll result (`Checked 40 s ago, disk 43 %`).
+A banner appears on every page when the provisioner or poller heartbeat is
+missing or older than five minutes.
+
+### SSH key help and port tunnels
+
+The New machine and SSH keys pages show how to create a key and print the
+public key on Windows PowerShell (`type $env:USERPROFILE\.ssh\id_ed25519.pub`)
+and on macOS or Linux (`cat ~/.ssh/id_ed25519.pub`).
+
+For each extra guest port the machine page prints a tunnel command:
+
+```bash
+ssh -N -L 8080:localhost:8080 -p 2201 admin@<host>
+```
+
+Extra ports stay guest-only; the tunnel carries them over SSH.
+
+### Rescue console login
+
+Cloud-init configures `getty@tty1` with autologin for the machine's SSH user, so
+the browser console lands in a shell even when SSH is broken. This means anyone
+who can open the console gets a shell without a password. The console is limited
+to the machine owner and admins, and SSH stays key-only.
+
 ## Telegram alerts
 
 1. In Telegram, message `@BotFather`, run `/newbot`, and copy the token.
