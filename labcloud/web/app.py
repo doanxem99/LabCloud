@@ -322,6 +322,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         key = f"{_client_ip(request)}:{username}"
         now = int(time.time())
         if not limiter.allow(key, now):
+            # One Argon2 run pads the refusal so timing does not reveal the limit.
+            try:
+                verify_password(password, DUMMY_PASSWORD_HASH)
+            except Exception:
+                pass
             raise HTTPException(
                 status_code=429,
                 detail="Too many login attempts. Wait 5 minutes, then try again.",
@@ -1029,6 +1034,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target = repo.get_user(conn, target_id)
         if target is None:
             raise HTTPException(status_code=404, detail="user not found")
+        if target_id == user["id"]:
+            raise HTTPException(
+                status_code=400, detail="cannot reset your own password"
+            )
         otp = generate_one_time_password()
         repo.update_user_password(
             conn, target_id, hash_password(otp), must_change=True

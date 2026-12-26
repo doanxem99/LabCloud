@@ -42,11 +42,15 @@
         <td>{% if account.must_change_password %}Must change{% else %}Active{% endif %}</td>
         <td class="num">{{ account.machines }}</td>
         <td>
+          {% if account.id != user["id"] %}
           <form method="post" action="/admin/users/{{ account.id }}/reset-password"
                 onsubmit="return confirm('Reset the password for {{ account.username }}? Their current password and sessions will stop working.')">
             <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
             <button class="button-quiet" type="submit">Reset password</button>
           </form>
+          {% else %}
+          <span class="hint">This is you</span>
+          {% endif %}
         </td>
       </tr>
       {% endfor %}
