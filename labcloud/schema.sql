@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('admin', 'user')),
     must_change_password INTEGER NOT NULL DEFAULT 0,
     session_epoch INTEGER NOT NULL DEFAULT 0,
+    disabled INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
 
@@ -41,6 +42,9 @@ CREATE TABLE IF NOT EXISTS machines (
     volume_path TEXT,
     seed_path TEXT,
     autostart INTEGER NOT NULL DEFAULT 1,
+    restart_requested INTEGER NOT NULL DEFAULT 0,
+    checked_at INTEGER,
+    disk_pct INTEGER,
     created_at INTEGER NOT NULL,
     deleted_at INTEGER,
     last_error TEXT,

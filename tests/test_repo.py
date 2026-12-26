@@ -22,14 +22,21 @@ from labcloud.repo import (
     get_meta,
     get_user,
     get_user_by_username,
+    heartbeat_age,
     list_machines,
     list_users,
     machine_count_for_user,
     reclaim_stale_jobs,
+    record_health,
+    release_failed_name,
     request_delete,
+    request_restart,
+    request_start,
+    request_stop,
     reserved_ram_mb,
     set_machine,
     set_meta,
+    set_user_disabled,
 )
 from labcloud.validate import SIZES
 
@@ -95,12 +102,12 @@ def test_quota_counts_only_active_states(conn, user_id):
         make_machine(conn, user_id, "delta")
 
 
-def test_stopped_machine_reserves_ram_and_user_slot(conn, user_id):
+def test_stopped_machine_frees_ram_but_keeps_user_slot(conn, user_id):
     m1, _ = make_machine(conn, user_id, "alpha")
     m2, _ = make_machine(conn, user_id, "bravo")
     set_machine(conn, m1, "stopped", now=1)
     set_machine(conn, m2, "stopped", now=1)
-    assert reserved_ram_mb(conn) == 2048
+    assert reserved_ram_mb(conn) == 0
     assert machine_count_for_user(conn, user_id) == 2
     with pytest.raises(QuotaExceeded):
         make_machine(conn, user_id, "charlie")
@@ -368,3 +375,126 @@ def test_create_and_lookup_users(conn):
 
 def test_get_machine_missing(conn):
     assert get_machine(conn, 999) is None
+
+
+def test_heartbeat_age(conn):
+    assert heartbeat_age(conn, "provisioner_heartbeat", 100) is None
+    set_meta(conn, "provisioner_heartbeat", "70")
+    assert heartbeat_age(conn, "provisioner_heartbeat", 100) == 30
+    set_meta(conn, "provisioner_heartbeat", "not-a-number")
+    assert heartbeat_age(conn, "provisioner_heartbeat", 100) is None
+
+
+def test_record_health_updates_checked_at_and_disk(conn, user_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    record_health(conn, machine_id, 100, 43)
+    row = _row(conn, machine_id)
+    assert (row["checked_at"], row["disk_pct"]) == (100, 43)
+    record_health(conn, machine_id, 160, None)
+    row = _row(conn, machine_id)
+    assert (row["checked_at"], row["disk_pct"]) == (160, None)
+    with pytest.raises(NotFound):
+        record_health(conn, 999, 100, 1)
+
+
+def test_request_stop_sets_autostart_zero(conn, user_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    set_machine(conn, machine_id, "running", now=1)
+    request_stop(conn, machine_id)
+    row = _row(conn, machine_id)
+    assert row["state"] == "running" and row["autostart"] == 0
+    with pytest.raises(NotFound):
+        request_stop(conn, 999)
+    set_machine(conn, machine_id, "stopped", now=2)
+    with pytest.raises(NotFound):
+        request_stop(conn, machine_id)
+
+
+def test_request_start_sets_autostart_one(conn, user_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    set_machine(conn, machine_id, "stopped", now=1, autostart=0)
+    limits = Limits(ram_budget_mb=8192)
+    request_start(conn, machine_id, limits)
+    row = _row(conn, machine_id)
+    assert row["state"] == "stopped" and row["autostart"] == 1
+    with pytest.raises(NotFound):
+        request_start(conn, 999, limits)
+    set_machine(conn, machine_id, "running", now=2)
+    with pytest.raises(NotFound):
+        request_start(conn, machine_id, limits)
+
+
+def test_request_start_quota_exceeded_leaves_autostart_untouched(conn, user_id):
+    stopped, _ = make_machine(conn, user_id, "alpha", bypass=True)
+    set_machine(conn, stopped, "stopped", now=1, autostart=0)
+    make_machine(conn, user_id, "bravo", size=SIZES["large"], bypass=True)
+    make_machine(conn, user_id, "charlie", size=SIZES["large"], bypass=True)
+    with pytest.raises(QuotaExceeded):
+        request_start(conn, stopped, Limits(ram_budget_mb=8192))
+    assert _row(conn, stopped)["autostart"] == 0
+
+
+def test_request_start_accepts_machine_after_ram_is_freed(conn, user_id):
+    stopped, _ = make_machine(conn, user_id, "alpha", bypass=True)
+    set_machine(conn, stopped, "stopped", now=1, autostart=0)
+    make_machine(conn, user_id, "bravo", size=SIZES["large"], bypass=True)
+    make_machine(conn, user_id, "charlie", size=SIZES["large"], bypass=True)
+    running = conn.execute("SELECT id FROM machines WHERE name = 'bravo'").fetchone()["id"]
+    set_machine(conn, running, "stopped", now=2)
+    request_start(conn, stopped, Limits(ram_budget_mb=8192))
+    assert _row(conn, stopped)["autostart"] == 1
+
+
+def test_request_restart_sets_flags(conn, user_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    set_machine(conn, machine_id, "running", now=1, autostart=0)
+    request_restart(conn, machine_id)
+    row = _row(conn, machine_id)
+    assert (row["autostart"], row["restart_requested"]) == (1, 1)
+    with pytest.raises(NotFound):
+        request_restart(conn, 999)
+    set_machine(conn, machine_id, "stopped", now=2)
+    with pytest.raises(NotFound):
+        request_restart(conn, machine_id)
+
+
+def test_set_user_disabled_and_admin_self_guard(conn, user_id, admin_id):
+    set_user_disabled(conn, user_id, True)
+    assert get_user(conn, user_id)["disabled"] == 1
+    set_user_disabled(conn, user_id, False)
+    assert get_user(conn, user_id)["disabled"] == 0
+    with pytest.raises(Forbidden):
+        set_user_disabled(conn, admin_id, True)
+    assert get_user(conn, admin_id)["disabled"] == 0
+    with pytest.raises(Forbidden):
+        set_user_disabled(conn, user_id, True, actor_id=user_id)
+    with pytest.raises(NotFound):
+        set_user_disabled(conn, 999, True)
+
+
+def test_release_failed_name_renames_and_returns_original(conn, user_id):
+    machine_id, _ = make_machine(conn, user_id, "alpha")
+    set_machine(conn, machine_id, "failed", now=1)
+    assert release_failed_name(conn, machine_id) == "alpha"
+    row = _row(conn, machine_id)
+    assert row["state"] == "failed"
+    assert row["name"] == f"alpha-{machine_id}"
+    new_id, _ = make_machine(conn, user_id, "alpha")
+    assert _row(conn, new_id)["name"] == "alpha"
+    with pytest.raises(NotFound):
+        release_failed_name(conn, 999)
+    set_machine(conn, new_id, "running", now=2)
+    with pytest.raises(NotFound):
+        release_failed_name(conn, new_id)
+
+
+def test_release_failed_name_truncates_long_name(conn, user_id):
+    name = "b" * 32
+    machine_id, _ = make_machine(conn, user_id, name)
+    set_machine(conn, machine_id, "failed", now=1)
+    assert release_failed_name(conn, machine_id) == name
+    renamed = _row(conn, machine_id)["name"]
+    suffix = f"-{machine_id}"
+    assert len(renamed) == 32
+    assert renamed.endswith(suffix)
+    assert renamed == f"{name[: 32 - len(suffix)]}{suffix}"

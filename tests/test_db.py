@@ -74,6 +74,12 @@ def test_init_db_creates_all_tables(tmp_path):
     assert cols["image"]["dflt_value"] == "'base'"
     assert "vnc_port" in cols
     assert "vnc_password" in cols
+    assert cols["restart_requested"]["dflt_value"] == "0"
+    assert cols["restart_requested"]["notnull"] == 1
+    assert "checked_at" in cols and "disk_pct" in cols
+    ucols = columns(conn, "users")
+    assert ucols["disabled"]["dflt_value"] == "0"
+    assert ucols["disabled"]["notnull"] == 1
     assert "idx_console_tokens_expires" in indexes(conn, "console_tokens")
 
 
@@ -91,11 +97,20 @@ def test_migration_adds_console_columns(tmp_path):
     insert_machine(conn, 1, "old")
     init_db(conn)
     cols = columns(conn, "machines")
-    assert {"image", "vnc_port", "vnc_password"} <= cols.keys()
+    assert {"image", "vnc_port", "vnc_password", "checked_at", "disk_pct",
+            "restart_requested"} <= cols.keys()
     old = conn.execute(
-        "SELECT image, vnc_port, vnc_password FROM machines WHERE name = 'old'"
+        "SELECT image, vnc_port, vnc_password, checked_at, disk_pct,"
+        " restart_requested FROM machines WHERE name = 'old'"
     ).fetchone()
-    assert (old["image"], old["vnc_port"], old["vnc_password"]) == ("base", None, None)
+    assert (
+        old["image"],
+        old["vnc_port"],
+        old["vnc_password"],
+        old["checked_at"],
+        old["disk_pct"],
+        old["restart_requested"],
+    ) == ("base", None, None, None, None, 0)
     assert conn.execute("PRAGMA table_info(console_tokens)").fetchall()
     assert conn.execute("PRAGMA table_info(app_meta)").fetchall()
     assert "idx_console_tokens_expires" in indexes(conn, "console_tokens")
@@ -189,11 +204,15 @@ def test_migration_adds_phase2_users_machines_and_ssh_keys(tmp_path):
     init_db(conn)  # idempotent on second run
 
     ucols = columns(conn, "users")
-    assert {"must_change_password", "session_epoch"} <= ucols.keys()
+    assert {"must_change_password", "session_epoch", "disabled"} <= ucols.keys()
     user = conn.execute(
-        "SELECT must_change_password, session_epoch FROM users WHERE id = 1"
+        "SELECT must_change_password, session_epoch, disabled FROM users WHERE id = 1"
     ).fetchone()
-    assert (user["must_change_password"], user["session_epoch"]) == (0, 0)
+    assert (user["must_change_password"], user["session_epoch"], user["disabled"]) == (
+        0,
+        0,
+        0,
+    )
 
     mcols = columns(conn, "machines")
     assert "authorized_keys" in mcols

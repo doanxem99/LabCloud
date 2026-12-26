@@ -72,9 +72,13 @@ class Poller:
     def run_once(self) -> int:
         """Check every running machine. One bad machine never stops the rest."""
         checked = 0
+        now = self._now()
+        repo.set_meta(self.conn, "poller_heartbeat", str(now))
         self._retry_pending()
         for row in repo.list_machines(self.conn, None):
             state = row["state"]
+            if state == "stopped" and not row["autostart"]:
+                continue
             if state == "running":
                 probe = None
             elif state in ("stopped", "failed") and row["ssh_port"] is not None:
@@ -93,7 +97,20 @@ class Poller:
                 except Exception:
                     log.exception("alert check failed for machine %s", row["id"])
                     self._missing.add(row["id"])
+                    try:
+                        repo.record_health(self.conn, row["id"], now, None)
+                    except Exception:
+                        log.exception("health record failed for machine %s", row["id"])
                     continue
+                try:
+                    repo.record_health(
+                        self.conn,
+                        row["id"],
+                        now,
+                        probe.disk_pct if probe.reachable else None,
+                    )
+                except Exception:
+                    log.exception("health record failed for machine %s", row["id"])
             if not probe.reachable:
                 if row["id"] not in self._missing:
                     self._missing.add(row["id"])
@@ -105,7 +122,7 @@ class Poller:
                     self.conn,
                     row["id"],
                     probe,
-                    self._now(),
+                    now,
                     self.settings.alert_repeat_s,
                 )
             except Exception:

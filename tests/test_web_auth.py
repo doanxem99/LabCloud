@@ -329,6 +329,59 @@ def test_user_cannot_reach_admin_audit(client, normal_user):
     assert client.get("/admin/audit").status_code == 403
 
 
+def test_disabled_user_cookie_is_ignored(client, normal_user, conn):
+    login(client, "alice")
+    assert client.get("/machines").status_code == 200
+    conn.execute("UPDATE users SET disabled = 1 WHERE id = ?", (normal_user,))
+    r = client.get("/machines", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+
+
+def test_disabled_user_login_uses_generic_401(client, normal_user, conn):
+    conn.execute("UPDATE users SET disabled = 1 WHERE id = ?", (normal_user,))
+    r = client.post("/login", data={"username": "alice", "password": "test-pass"})
+    assert r.status_code == 401
+    assert "Invalid username or password." in r.text
+    ghost = client.post("/login", data={"username": "ghost", "password": "bad"})
+    assert ghost.status_code == 401 and ghost.text == r.text
+    failed = conn.execute(
+        "SELECT user_id FROM audit WHERE action = 'login_failed'"
+        " AND user_id IS NOT NULL ORDER BY id DESC"
+    ).fetchone()
+    assert failed["user_id"] == normal_user
+
+
+def test_disabled_user_login_still_verifies_password(
+    client, normal_user, conn, monkeypatch
+):
+    conn.execute("UPDATE users SET disabled = 1 WHERE id = ?", (normal_user,))
+    seen = []
+    real_verify = web_app.verify_password
+
+    def spy(password, password_hash):
+        seen.append(password_hash)
+        return real_verify(password, password_hash)
+
+    monkeypatch.setattr(web_app, "verify_password", spy)
+    r = client.post("/login", data={"username": "alice", "password": "test-pass"})
+    assert r.status_code == 401
+    row = conn.execute(
+        "SELECT password_hash FROM users WHERE id = ?", (normal_user,)
+    ).fetchone()
+    assert seen == [row["password_hash"]]
+
+
+def test_disabled_user_login_counts_toward_rate_limit(client, normal_user, conn):
+    conn.execute("UPDATE users SET disabled = 1 WHERE id = ?", (normal_user,))
+    for _ in range(5):
+        r = client.post("/login", data={"username": "alice", "password": "test-pass"})
+        assert r.status_code == 401
+    blocked = client.post(
+        "/login", data={"username": "alice", "password": "test-pass"}
+    )
+    assert blocked.status_code == 429
+
+
 def test_admin_cannot_reset_own_password(client, seeded_user, conn):
     from labcloud.repo import get_user
 

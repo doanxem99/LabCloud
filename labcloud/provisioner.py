@@ -93,6 +93,7 @@ class Provisioner:
 
     def reconcile(self, lease_s: int = JOB_LEASE_S) -> None:
         now = self._now()
+        repo.set_meta(self.conn, "provisioner_heartbeat", str(now))
         repo.set_meta(
             self.conn,
             "desktop_image_ready",
@@ -155,6 +156,48 @@ class Provisioner:
 
     def _reconcile_running(self, row: sqlite3.Row, now: int) -> None:
         spec = spec_from_row(row, self.settings)
+        if not row["autostart"]:
+            try:
+                self.driver.stop(spec)
+            except Exception as error:
+                log.warning(
+                    "cannot stop machine %s", row["id"], exc_info=True
+                )
+                repo.set_machine(
+                    self.conn, row["id"], "running", now, last_error=str(error)
+                )
+                return
+            self._stopped_retry_at.pop(row["id"], None)
+            repo.set_machine(
+                self.conn, row["id"], "stopped", now, last_error=None, restart_requested=0
+            )
+            return
+        if row["restart_requested"]:
+            try:
+                self.driver.stop(spec)
+            except Exception as error:
+                log.warning(
+                    "cannot stop machine %s for restart", row["id"], exc_info=True
+                )
+                repo.set_machine(
+                    self.conn, row["id"], "running", now, last_error=str(error)
+                )
+                return
+            try:
+                self.driver.start(spec)
+            except Exception as error:
+                repo.set_machine(
+                    self.conn,
+                    row["id"],
+                    "stopped",
+                    now,
+                    last_error=str(error),
+                    restart_requested=0,
+                )
+                self._stopped_retry_at[row["id"]] = now + RETRY_BACKOFF_S
+                return
+            self._record_vnc_port(row, spec, now)
+            return
         try:
             state = self.driver.state(spec)
         except Exception:
@@ -182,6 +225,9 @@ class Provisioner:
         )
 
     def _reconcile_stopped(self, row: sqlite3.Row, now: int) -> None:
+        if not row["autostart"]:
+            self._stopped_retry_at.pop(row["id"], None)
+            return
         retry_at = self._stopped_retry_at.get(row["id"])
         if retry_at is not None and now < retry_at:
             return
@@ -197,6 +243,17 @@ class Provisioner:
             self._record_vnc_port(row, spec, now)
             return
         if state == "stopped":
+            ram_mb = repo.reserved_ram_mb(self.conn) + row["ram_mb"]
+            if ram_mb > self.settings.guest_ram_budget_mb:
+                error = (
+                    f"RAM budget exceeded: {ram_mb} MB >"
+                    f" {self.settings.guest_ram_budget_mb} MB"
+                )
+                repo.set_machine(
+                    self.conn, row["id"], "stopped", now, last_error=error
+                )
+                self._stopped_retry_at[row["id"]] = now + RETRY_BACKOFF_S
+                return
             try:
                 self.driver.start(spec)
             except Exception as error:
@@ -255,6 +312,7 @@ class Provisioner:
             now,
             vnc_port=self._vnc_port(spec),
             last_error=None,
+            restart_requested=0,
         )
 
     def _vnc_port(self, spec: MachineSpec) -> int | None:
@@ -350,7 +408,13 @@ class Provisioner:
             self._delete_failed(job, row, error, now)
             return
         repo.free_port(self.conn, row["id"])
-        repo.set_machine(self.conn, row["id"], "deleted", now)
+        repo.set_machine(
+            self.conn,
+            row["id"],
+            "deleted",
+            now,
+            name=repo.reused_machine_name(self.conn, row["id"]),
+        )
         self._finish(job, "done", now=now)
 
     def _delete_failed(

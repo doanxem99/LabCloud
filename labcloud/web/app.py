@@ -264,7 +264,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 user = get_user(conn, data["uid"])
             finally:
                 conn.close()
-            if user is not None and data["epoch"] == user["session_epoch"]:
+            if (
+                user is not None
+                and not user["disabled"]
+                and data["epoch"] == user["session_epoch"]
+            ):
                 request.state.user = user
                 request.state.csrf = data["csrf"]
                 path = request.url.path
@@ -336,7 +340,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = get_user_by_username(conn, username)
         password_hash = user["password_hash"] if user is not None else DUMMY_PASSWORD_HASH
         password_ok = verify_password(password, password_hash)
-        if user is None or not password_ok:
+        if user is None or not password_ok or user["disabled"]:
             add_audit(
                 conn,
                 user["id"] if user is not None else None,
@@ -823,6 +827,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if user is not None and (
                 data["epoch"] != user["session_epoch"]
                 or user["must_change_password"]
+                or user["disabled"]
             ):
                 user = None
             machine = repo.get_machine(conn, machine_id) if user is not None else None

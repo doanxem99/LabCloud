@@ -21,8 +21,9 @@ from labcloud.config import (
 from labcloud.validate import MachineSize
 
 QUOTA_STATES = ("creating", "running", "stopped")
-RAM_STATES = ("creating", "running", "stopped")
+RAM_STATES = ("creating", "running")
 CLOSED_STATES = ("deleting", "deleted")
+MACHINE_NAME_MAX_LEN = 32
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,29 @@ def bump_session_epoch(conn: sqlite3.Connection, user_id: int) -> int:
     if row is None:
         raise NotFound(f"user {user_id} not found")
     return row["session_epoch"]
+
+
+def set_user_disabled(
+    conn: sqlite3.Connection,
+    user_id: int,
+    disabled: bool,
+    *,
+    actor_id: int | None = None,
+) -> None:
+    """Disable or enable a user. Disabling bumps the session epoch."""
+    target = get_user(conn, user_id)
+    if target is None:
+        raise NotFound(f"user {user_id} not found")
+    if disabled and (
+        actor_id == user_id or (actor_id is None and target["role"] == "admin")
+    ):
+        raise Forbidden(f"cannot disable user {user_id}")
+    cursor = conn.execute(
+        "UPDATE users SET disabled = ?, session_epoch = session_epoch + ? WHERE id = ?",
+        (1 if disabled else 0, 1 if disabled else 0, user_id),
+    )
+    if cursor.rowcount == 0:
+        raise NotFound(f"user {user_id} not found")
 
 
 def get_user(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None:
@@ -346,6 +370,122 @@ def request_delete(
     return job_id
 
 
+def request_stop(conn: sqlite3.Connection, machine_id: int) -> None:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = get_machine(conn, machine_id)
+        if row is None or row["state"] != "running":
+            raise NotFound(f"running machine {machine_id} not found")
+        conn.execute(
+            "UPDATE machines SET autostart = 0, restart_requested = 0 WHERE id = ?",
+            (machine_id,),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def request_start(
+    conn: sqlite3.Connection, machine_id: int, limits: Limits | None = None
+) -> None:
+    limits = limits or Limits()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = get_machine(conn, machine_id)
+        if row is None or row["state"] != "stopped":
+            raise NotFound(f"stopped machine {machine_id} not found")
+        ram_mb = reserved_ram_mb(conn) + row["ram_mb"]
+        if ram_mb > limits.ram_budget_mb:
+            raise QuotaExceeded(
+                f"RAM budget exceeded: {ram_mb} MB > {limits.ram_budget_mb} MB"
+            )
+        conn.execute(
+            "UPDATE machines SET autostart = 1, restart_requested = 0 WHERE id = ?",
+            (machine_id,),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def request_restart(conn: sqlite3.Connection, machine_id: int) -> None:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = get_machine(conn, machine_id)
+        if row is None or row["state"] != "running":
+            raise NotFound(f"running machine {machine_id} not found")
+        conn.execute(
+            "UPDATE machines SET autostart = 1, restart_requested = 1 WHERE id = ?",
+            (machine_id,),
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def record_health(
+    conn: sqlite3.Connection,
+    machine_id: int,
+    checked_at: int,
+    disk_pct: int | None,
+) -> None:
+    cursor = conn.execute(
+        "UPDATE machines SET checked_at = ?, disk_pct = ? WHERE id = ?",
+        (checked_at, disk_pct, machine_id),
+    )
+    if cursor.rowcount == 0:
+        raise NotFound(f"machine {machine_id} not found")
+
+
+def _reused_name(conn: sqlite3.Connection, row: sqlite3.Row) -> str:
+    suffix = f"-{row['id']}"
+    base = row["name"]
+    candidate = base[: max(0, MACHINE_NAME_MAX_LEN - len(suffix))] + suffix
+    extra = 1
+    while conn.execute(
+        "SELECT 1 FROM machines WHERE owner_id = ? AND name = ? AND id <> ?",
+        (row["owner_id"], candidate, row["id"]),
+    ).fetchone():
+        extra += 1
+        suffix = f"-{row['id']}-{extra}"
+        candidate = base[: max(0, MACHINE_NAME_MAX_LEN - len(suffix))] + suffix
+    return candidate
+
+
+def reused_machine_name(conn: sqlite3.Connection, machine_id: int) -> str:
+    row = get_machine(conn, machine_id)
+    if row is None:
+        raise NotFound(f"machine {machine_id} not found")
+    return _reused_name(conn, row)
+
+
+def rename_deleted_machine(conn: sqlite3.Connection, machine_id: int) -> str:
+    row = get_machine(conn, machine_id)
+    if row is None or row["state"] != "deleted":
+        raise NotFound(f"deleted machine {machine_id} not found")
+    name = _reused_name(conn, row)
+    conn.execute("UPDATE machines SET name = ? WHERE id = ?", (name, machine_id))
+    return name
+
+
+def release_failed_name(conn: sqlite3.Connection, machine_id: int) -> str:
+    row = get_machine(conn, machine_id)
+    if row is None or row["state"] != "failed":
+        raise NotFound(f"failed machine {machine_id} not found")
+    original = row["name"]
+    conn.execute(
+        "UPDATE machines SET name = ? WHERE id = ?",
+        (_reused_name(conn, row), machine_id),
+    )
+    return original
+
+
 def claim_next_job(
     conn: sqlite3.Connection, now: int, lease_s: int = 300
 ) -> sqlite3.Row | None:
@@ -467,6 +607,17 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
         " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         (key, value),
     )
+
+
+def heartbeat_age(conn: sqlite3.Connection, key: str, now: int) -> int | None:
+    value = get_meta(conn, key)
+    if value is None:
+        return None
+    try:
+        then = int(value)
+    except (TypeError, ValueError):
+        return None
+    return now - then
 
 
 def console_token_hash(token: str) -> str:
