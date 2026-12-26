@@ -8,6 +8,8 @@
   <a class="button" href="/machines/new">New machine</a>
 </div>
 
+<p class="quota-line">You use {{ used_machines }} of {{ per_user_limit }} machines. {{ free_gb }} of {{ budget_gb }} GB RAM is free.</p>
+
 {% if machines %}
 <div id="machine-list" class="table-wrap"{% if poll_machines %} hx-get="/machines" hx-trigger="every 5s" hx-select="#machine-list" hx-swap="outerHTML"{% endif %}>
   <table class="data-table">
@@ -15,6 +17,7 @@
       <tr>
         <th scope="col">Name</th>
         <th scope="col">State</th>
+        <th scope="col">Health</th>
         <th scope="col">Size</th>
         <th scope="col" class="num">SSH port</th>
         {% if is_admin %}<th scope="col">Owner</th>{% endif %}
@@ -34,6 +37,7 @@
           <span class="status-note">Running, but SSH does not answer.</span>
           {% endif %}
         </td>
+        <td class="nowrap">{{ machine.health }}</td>
         <td>{{ machine.size }}</td>
         <td class="num">{{ machine.ssh_port if machine.ssh_port is not none else "none" }}</td>
         {% if is_admin %}<td>{{ machine.owner }}</td>{% endif %}

@@ -28,6 +28,13 @@
     {% endif %}
   </header>
   <main>
+    {% if request.state.heartbeat_warnings %}
+    <div class="callout callout-warning heartbeat-banner" role="alert">
+      {% for warning in request.state.heartbeat_warnings %}
+      <p>{{ warning }}</p>
+      {% endfor %}
+    </div>
+    {% endif %}
     {% set flash_text = flash or request.query_params.get("flash", "") %}
     {% if flash_text %}<p class="flash" role="status">{{ flash_text }}</p>{% endif %}
     {% block content %}{% endblock %}

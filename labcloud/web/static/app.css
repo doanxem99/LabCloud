@@ -488,6 +488,43 @@ button:focus-visible {
   border-color: #ffcecb;
 }
 
+.callout-warning {
+  color: #7d4e00;
+  background: var(--warning-soft);
+  border-color: #f5d97a;
+}
+
+.heartbeat-banner {
+  margin-bottom: 1rem;
+}
+
+.heartbeat-banner p + p {
+  margin-top: 0.25rem;
+}
+
+.quota-line {
+  margin-bottom: 1rem;
+  color: var(--muted);
+}
+
+.key-help {
+  margin: 0.25rem 0 0.75rem;
+  padding: 0.65rem 0.75rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.key-help summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.key-help .command {
+  margin: 0.5rem 0;
+  background: var(--surface);
+}
+
 .hint {
   color: var(--muted);
   font-size: 0.8125rem;
@@ -643,6 +680,12 @@ textarea {
   align-items: center;
   gap: 0.75rem;
   padding-top: 0.25rem;
+}
+
+.form-actions form,
+.section .form-actions form,
+.key-help .command:first-of-type {
+  margin-top: 0;
 }
 
 .form-error {

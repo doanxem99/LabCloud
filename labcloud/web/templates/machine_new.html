@@ -10,6 +10,8 @@
 
 {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
 
+<p class="quota-line">You use {{ used_machines }} of {{ per_user_limit }} machines. {{ free_gb }} of {{ budget_gb }} GB RAM is free.</p>
+
 <form method="post" action="/machines" class="form">
   <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
 
@@ -28,12 +30,16 @@
       {% for key, spec in sizes.items() %}
       <label class="size-option">
         <input type="radio" name="size" value="{{ key }}"
-               {% if values.size == key %}checked{% endif %}>
+               {% if values.size == key %}checked{% endif %}
+               {% if spec.ram_mb > free_mb %}disabled{% endif %}>
         <span class="size-name">{{ key|capitalize }}</span>
         <span class="size-spec">{{ spec.vcpu }} vCPU / {{ spec.ram_mb // 1024 }} GB RAM / {{ spec.disk_gb }} GB disk{% if key == "desktop" %}<br>Boots to an XFCE desktop; console opens in the browser.{% endif %}</span>
       </label>
       {% endfor %}
     </div>
+    {% if any_size_disabled %}
+    <p class="hint">Sizes that need more RAM than is free are disabled.</p>
+    {% endif %}
   </fieldset>
 
   <div class="field">
@@ -88,6 +94,16 @@
 
   <div class="field">
     <label for="pubkey">Public key</label>
+    <details class="key-help">
+      <summary>How do I create and print an SSH key?</summary>
+      <p class="hint">Run the first command once on your computer. Then print the
+        public key and paste it here, or save it on the SSH keys page.</p>
+      <pre class="command"><code>ssh-keygen -t ed25519 -C "you@laptop"</code></pre>
+      <p class="hint">Windows PowerShell:</p>
+      <pre class="command"><code>type $env:USERPROFILE\.ssh\id_ed25519.pub</code></pre>
+      <p class="hint">macOS / Linux:</p>
+      <pre class="command"><code>cat ~/.ssh/id_ed25519.pub</code></pre>
+    </details>
     <textarea id="pubkey" name="pubkey" rows="3" autocomplete="off"
               spellcheck="false"
               hx-post="/keys/preview"

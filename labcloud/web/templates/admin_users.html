@@ -29,9 +29,11 @@
       <tr>
         <th scope="col">Username</th>
         <th scope="col">Role</th>
+        <th scope="col">Status</th>
         <th scope="col">Password</th>
         <th scope="col" class="num">Machines</th>
         <th scope="col">Reset</th>
+        <th scope="col">Access</th>
       </tr>
     </thead>
     <tbody>
@@ -39,6 +41,7 @@
       <tr>
         <td>{{ account.username }}</td>
         <td>{{ account.role }}</td>
+        <td>{% if account.disabled %}Disabled{% else %}Active{% endif %}</td>
         <td>{% if account.must_change_password %}Must change{% else %}Active{% endif %}</td>
         <td class="num">{{ account.machines }}</td>
         <td>
@@ -47,6 +50,16 @@
                 onsubmit="return confirm('Reset the password for {{ account.username }}? Their current password and sessions will stop working.')">
             <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
             <button class="button-quiet" type="submit">Reset password</button>
+          </form>
+          {% else %}
+          <span class="hint">This is you</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if account.id != user["id"] %}
+          <form method="post" action="/admin/users/{{ account.id }}/{{ 'enable' if account.disabled else 'disable' }}">
+            <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
+            <button class="button-quiet" type="submit">{{ 'Enable' if account.disabled else 'Disable' }}</button>
           </form>
           {% else %}
           <span class="hint">This is you</span>
