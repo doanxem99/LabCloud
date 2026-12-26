@@ -203,9 +203,9 @@ def create_machine(
             )
         machine_id = conn.execute(
             "INSERT INTO machines (owner_id, name, state, vcpu, ram_mb, disk_gb, image,"
-            " ssh_port, ssh_user, pubkey, authorized_keys, pubkey_fingerprint, extra_ports,"
-            " domain_uuid, autostart, created_at)"
-            " VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            " ssh_port, vnc_password, ssh_user, pubkey, authorized_keys, pubkey_fingerprint,"
+            " extra_ports, domain_uuid, autostart, created_at)"
+            " VALUES (?, ?, 'creating', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
             (
                 owner_id,
                 name,
@@ -214,6 +214,7 @@ def create_machine(
                 size.disk_gb,
                 image,
                 ssh_port,
+                secrets.token_urlsafe(6),
                 ssh_user,
                 pubkey,
                 json.dumps(authorized_keys if authorized_keys is not None else [pubkey]),

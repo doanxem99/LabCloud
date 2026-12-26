@@ -46,6 +46,17 @@ def test_domain_xml_has_size_disk_and_forwarded_ssh(tmp_path):
     assert "<graphics type='vnc' listen='127.0.0.1' autoport='yes'/>" in xml
 
 
+def test_domain_xml_vnc_password_only_when_set(tmp_path):
+    spec = make_spec(tmp_path)
+    assert "passwd=" not in domain_xml(spec)
+    spec.vnc_password = "s3cret-pw"
+    root = ET.fromstring(domain_xml(spec))
+    graphics = root.find("./devices/graphics")
+    assert graphics.get("type") == "vnc"
+    assert graphics.get("passwd") == "s3cret-pw"
+    assert "passwd=" in domain_xml(spec)
+
+
 def test_domain_name_is_uuid_based_and_title_keeps_human_name(tmp_path):
     first = ET.fromstring(
         domain_xml(_spec(tmp_path, "11111111-1111-1111-1111-111111111111", "same"))

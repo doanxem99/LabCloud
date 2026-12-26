@@ -164,3 +164,31 @@ def test_readme_desktop_rebuild_guidance():
 def test_gitattributes_enforces_lf():
     attrs = (ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert "* text=auto eol=lf" in attrs
+
+
+def test_vnc_firewall_nft_rule_and_service():
+    nft = (ROOT / "systemd" / "labcloud-vnc.nft").read_text(encoding="utf-8")
+    assert "table inet labcloud" in nft
+    assert "chain output" in nft
+    assert "type filter hook output priority 0; policy accept;" in nft
+    assert 'oifname "lo" tcp dport 5900-5999 meta skuid != "labcloud-web" reject' in nft
+    unit = (ROOT / "systemd" / "labcloud-firewall.service").read_text(encoding="utf-8")
+    assert "Type=oneshot" in unit
+    assert "ExecStart=/usr/sbin/nft -f /etc/labcloud/labcloud-vnc.nft" in unit
+    assert "RemainAfterExit=yes" in unit
+    assert "Before=labcloud-web.service" in unit
+    assert "WantedBy=multi-user.target" in unit
+
+
+def test_installer_installs_and_enables_vnc_firewall():
+    text = install_text()
+    assert re.search(r"apt-get install -y[^\n]*\bnftables\b|apt-get install -y[\s\S]*?\bnftables\b", text)
+    assert '"$REPO_DIR/systemd/labcloud-vnc.nft"' in text
+    assert "/etc/labcloud/labcloud-vnc.nft" in text
+    assert '"$REPO_DIR/systemd/labcloud-firewall.service"' in text
+    assert "systemctl enable" in text and "labcloud-firewall" in text
+    enable_at = text.index("systemctl enable")
+    firewall_restart = text.index("systemctl restart labcloud-firewall")
+    web_restart = text.index("systemctl restart libvirtd", firewall_restart)
+    assert enable_at < firewall_restart < web_restart
+    assert "labcloud-web" in text[web_restart : web_restart + 200]

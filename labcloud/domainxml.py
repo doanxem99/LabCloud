@@ -39,7 +39,7 @@ _TEMPLATE = """<domain type='kvm'>
         <range start='{ssh_port}' to='22'/>
       </portForward>
     </interface>
-    <graphics type='vnc' listen='127.0.0.1' autoport='yes'/>
+    <graphics type='vnc' listen='127.0.0.1' autoport='yes'{vnc_passwd}/>
     <serial type='pty'>
       <target port='0'/>
     </serial>
@@ -52,6 +52,9 @@ _TEMPLATE = """<domain type='kvm'>
 
 
 def domain_xml(spec: MachineSpec) -> str:
+    vnc_passwd = (
+        f" passwd={quoteattr(spec.vnc_password)}" if spec.vnc_password else ""
+    )
     return _TEMPLATE.format(
         name=escape(spec.name),
         uuid=escape(spec.uuid),
@@ -60,4 +63,5 @@ def domain_xml(spec: MachineSpec) -> str:
         overlay=quoteattr(str(spec.overlay_path)),
         seed=quoteattr(str(spec.seed_path)),
         ssh_port=spec.ssh_port,
+        vnc_passwd=vnc_passwd,
     )

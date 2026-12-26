@@ -73,6 +73,7 @@ def test_init_db_creates_all_tables(tmp_path):
     cols = columns(conn, "machines")
     assert cols["image"]["dflt_value"] == "'base'"
     assert "vnc_port" in cols
+    assert "vnc_password" in cols
     assert "idx_console_tokens_expires" in indexes(conn, "console_tokens")
 
 
@@ -90,9 +91,11 @@ def test_migration_adds_console_columns(tmp_path):
     insert_machine(conn, 1, "old")
     init_db(conn)
     cols = columns(conn, "machines")
-    assert {"image", "vnc_port"} <= cols.keys()
-    old = conn.execute("SELECT image, vnc_port FROM machines WHERE name = 'old'").fetchone()
-    assert (old["image"], old["vnc_port"]) == ("base", None)
+    assert {"image", "vnc_port", "vnc_password"} <= cols.keys()
+    old = conn.execute(
+        "SELECT image, vnc_port, vnc_password FROM machines WHERE name = 'old'"
+    ).fetchone()
+    assert (old["image"], old["vnc_port"], old["vnc_password"]) == ("base", None, None)
     assert conn.execute("PRAGMA table_info(console_tokens)").fetchall()
     assert conn.execute("PRAGMA table_info(app_meta)").fetchall()
     assert "idx_console_tokens_expires" in indexes(conn, "console_tokens")
@@ -102,7 +105,7 @@ def test_migration_adds_console_columns(tmp_path):
     ).fetchone()
     assert (row["image"], row["vnc_port"]) == ("base", None)
     init_db(conn)
-    assert {"image", "vnc_port"} <= columns(conn, "machines").keys()
+    assert {"image", "vnc_port", "vnc_password"} <= columns(conn, "machines").keys()
 
 
 def test_desktop_base_default(tmp_path):

@@ -60,7 +60,7 @@
 
   const rfb = new RFB(canvas, `${scheme}://${location.host}${wsPath}`, {
     wsProtocols: ["binary", "labcloud-token." + token],
-    credentials: { password: "" },
+    credentials: { password: {{ (machine["vnc_password"] or "")|tojson }} },
   });
 
   rfb.scaleViewport = true;

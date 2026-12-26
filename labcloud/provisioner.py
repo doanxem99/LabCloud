@@ -38,6 +38,7 @@ def spec_from_row(row: sqlite3.Row, settings: Settings) -> MachineSpec:
         base_image=(
             settings.desktop_base if row["image"] == "desktop" else settings.base_image
         ),
+        vnc_password=row["vnc_password"] or "",
     )
 
 

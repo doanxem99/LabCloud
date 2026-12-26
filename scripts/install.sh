@@ -49,7 +49,7 @@ fi
 step "installing packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients \
+apt-get install -y nftables qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients \
     genisoimage python3-venv python3-libvirt passt curl openssh-client
 
 for tool in openssl ssh-keygen sha256sum; do
@@ -273,6 +273,8 @@ PY
 )
 
 step "installing systemd units"
+install -m 0644 "$REPO_DIR/systemd/labcloud-vnc.nft" /etc/labcloud/labcloud-vnc.nft
+install -m 0644 "$REPO_DIR/systemd/labcloud-firewall.service" /etc/systemd/system/
 install -m 0644 "$REPO_DIR/systemd/labcloud-web.service" /etc/systemd/system/
 install -m 0644 "$REPO_DIR/systemd/labcloud-provisioner.service" /etc/systemd/system/
 install -m 0644 "$REPO_DIR/systemd/labcloud-poller.service" /etc/systemd/system/
@@ -280,13 +282,13 @@ install -m 0644 "$REPO_DIR/systemd/labcloud-backup.service" /etc/systemd/system/
 install -m 0644 "$REPO_DIR/systemd/labcloud-backup.timer" /etc/systemd/system/
 install -d -o "$ADMIN_USER" -g "$ADMIN_USER" -m 0750 "$DATA_DIR/backups"
 systemctl daemon-reload
-systemctl enable libvirtd labcloud-provisioner labcloud-poller labcloud-web
+systemctl enable libvirtd labcloud-firewall labcloud-provisioner labcloud-poller labcloud-web
 systemctl enable --now labcloud-backup.timer
-systemctl restart libvirtd
-systemctl restart labcloud-provisioner labcloud-poller labcloud-web
+systemctl restart labcloud-firewall
+systemctl restart libvirtd labcloud-provisioner labcloud-poller labcloud-web
 
 deadline=$((SECONDS + 30))
-for unit in libvirtd labcloud-provisioner labcloud-poller labcloud-web; do
+for unit in libvirtd labcloud-firewall labcloud-provisioner labcloud-poller labcloud-web; do
     while ! systemctl is-active --quiet "$unit"; do
         if [ "$SECONDS" -ge "$deadline" ]; then
             fail "$unit is not active after 30s; inspect: journalctl -u $unit -n 50"

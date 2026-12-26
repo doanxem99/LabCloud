@@ -14,6 +14,7 @@ class MachineSpec:
     overlay_path: Path
     seed_path: Path
     base_image: Path
+    vnc_password: str = ""
 
 
 class ProvisionerDriver(Protocol):

@@ -1,5 +1,16 @@
 from conftest import make_machine
-from labcloud.repo import consume_console_token, create_console_token
+from labcloud.repo import consume_console_token, create_console_token, get_machine
+
+
+def test_create_machine_stores_a_vnc_password(conn, user_id):
+    first, _ = make_machine(conn, user_id, "vnc-1")
+    second, _ = make_machine(conn, user_id, "vnc-2")
+    p1 = get_machine(conn, first)["vnc_password"]
+    p2 = get_machine(conn, second)["vnc_password"]
+    assert p1 and p2
+    assert len(p1) == 8 and len(p2) == 8
+    assert p1 != p2
+    assert all(c.isalnum() or c in "-_" for c in p1)
 
 
 def test_console_token_single_use(conn, user_id, machine_id):
