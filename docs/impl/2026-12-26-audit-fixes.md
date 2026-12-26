@@ -28,7 +28,9 @@ Issue: https://github.com/doanxem99/LabCloud/issues/6
 3. [x] Console canvas, noVNC app removal, UI polish, forms, errors, headers, logout epoch, status headers — `e2e15e4`
 4. [x] Provisioner/libvirt/DB/alerts/guest/audit/worker split — `0735f3b`
 
-Test count after tasks: 417 passed. `bash -n` and `shellcheck` clean. Cross-model review pending; P0/P1 fixes go here.
+Test count after tasks: 417 passed. `bash -n` and `shellcheck` clean. Cross-model review (`opencode-go/qwen3.7-plus`): 2 P1 (limiter timing, missing self-reset guard), fixed in `2d18655`; re-review ADDRESSED, no new P0/P1. Final tests: 418 passed.
+
+P2/P3 reported, not fixed: poller alerts stopped/failed machines as unreachable after two misses; overflow handler is global; in-memory stopped-retry backoff resets on restart; Phase-1 migration fixture lacks a pre-volume_path DB case; firewall unit has no network-pre ordering; HTTPException detail is rendered directly; VNC password stored plaintext in DB; installer keeps a corrupted existing base image by design.
 
 ## Verification
 
