@@ -10,6 +10,40 @@
 
 {% include "_status.html" %}
 
+{% if machine["state"] in ("running", "stopped", "failed") %}
+<section class="section">
+  {% if machine["state"] == "running" %}
+  <h2>Power</h2>
+  <div class="form-actions">
+    <form method="post" action="/machines/{{ machine['id'] }}/stop">
+      <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
+      <button class="button-secondary" type="submit">Stop</button>
+    </form>
+    <form method="post" action="/machines/{{ machine['id'] }}/restart">
+      <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
+      <button class="button-secondary" type="submit">Restart</button>
+    </form>
+  </div>
+  {% elif machine["state"] == "stopped" %}
+  <h2>Power</h2>
+  <div class="form-actions">
+    <form method="post" action="/machines/{{ machine['id'] }}/start">
+      <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
+      <button type="submit">Start</button>
+    </form>
+  </div>
+  {% else %}
+  <h2>Create again</h2>
+  <p class="hint">Release this failed machine's name and open the New machine
+    form with its settings.</p>
+  <form method="post" action="/machines/{{ machine['id'] }}/create-again">
+    <input type="hidden" name="csrf" value="{{ request.state.csrf }}">
+    <button type="submit">Create again</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
 <dl class="meta">
   <div>
     <dt>Size</dt>
@@ -68,6 +102,17 @@
     starts.</p>
   {% endif %}
 </section>
+
+{% if tunnel_commands %}
+<section class="section">
+  <h2>Forward extra ports</h2>
+  <p class="hint">Run one command per port from the computer that holds your
+    private key. The guest port is reachable through the SSH tunnel only.</p>
+  {% for command in tunnel_commands %}
+  <pre class="command"><code>{{ command }}</code></pre>
+  {% endfor %}
+</section>
+{% endif %}
 
 {% if machine["last_error"] and machine["state"] != "failed" %}
 <section class="section">

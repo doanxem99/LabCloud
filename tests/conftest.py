@@ -26,6 +26,7 @@ class FakeDriver:
         fail_create: bool = False,
         fail_destroy: bool = False,
         fail_start: bool = False,
+        fail_stop: bool = False,
         state: str = "running",
         fail_state: bool = False,
         vnc_port: int | None = 5907,
@@ -33,12 +34,14 @@ class FakeDriver:
         self.fail_create = fail_create
         self.fail_destroy = fail_destroy
         self.fail_start = fail_start
+        self.fail_stop = fail_stop
         self.fail_state = fail_state
         self.domain_state = state
         self.vnc = vnc_port
         self.created = []
         self.destroyed = []
         self.started = 0
+        self.stop_calls = 0
 
     def create(self, spec):
         self.created.append(spec)
@@ -54,6 +57,11 @@ class FakeDriver:
         self.started += 1
         if self.fail_start:
             raise RuntimeError("start boom")
+
+    def stop(self, spec):
+        self.stop_calls += 1
+        if self.fail_stop:
+            raise RuntimeError("stop boom")
 
     def state(self, spec):
         if self.fail_state:

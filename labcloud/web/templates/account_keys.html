@@ -18,6 +18,17 @@
   <button type="submit">Add key</button>
 </form>
 
+<details class="key-help">
+  <summary>How do I create and print an SSH key?</summary>
+  <p class="hint">Run the first command once on your computer. Then print the
+    public key and paste it above.</p>
+  <pre class="command"><code>ssh-keygen -t ed25519 -C "you@laptop"</code></pre>
+  <p class="hint">Windows PowerShell:</p>
+  <pre class="command"><code>type $env:USERPROFILE\.ssh\id_ed25519.pub</code></pre>
+  <p class="hint">macOS / Linux:</p>
+  <pre class="command"><code>cat ~/.ssh/id_ed25519.pub</code></pre>
+</details>
+
 <p class="hint">Existing machines keep this key until deleted. Removing a key here does not change machines that already have it.</p>
 
 <div class="table-wrap">

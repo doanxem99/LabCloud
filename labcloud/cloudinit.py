@@ -8,6 +8,7 @@ from labcloud.validate import PORT_RANGE, validate_machine_name, validate_userna
 
 DEFAULT_READY_PATH = "/var/lib/labcloud/ready"
 SSHD_CONFIG_PATH = "/etc/ssh/sshd_config.d/00-labcloud.conf"
+AUTOLOGIN_CONF_PATH = "/etc/systemd/system/getty@tty1.service.d/autologin.conf"
 SSH_PORT = 22
 
 
@@ -70,6 +71,12 @@ def render_user_data(
         "      KbdInteractiveAuthentication no",
         "      PermitRootLogin prohibit-password",
         "      PubkeyAuthentication yes",
+        f"  - path: {AUTOLOGIN_CONF_PATH}",
+        "    permissions: '0644'",
+        "    content: |",
+        "      [Service]",
+        "      ExecStart=",
+        f"      ExecStart=-/sbin/agetty --autologin {ssh_user} --noclear %I $TERM",
         "",
         "runcmd:",
         # Fail cloud-init loudly on any failed hardening step instead of reaching the ready marker.
@@ -83,6 +90,7 @@ def render_user_data(
     lines += [
         "  - ufw --force enable",
         "  - systemctl reload ssh || systemctl restart ssh",
+        "  - systemctl daemon-reload",
         "  - systemctl enable --now unattended-upgrades",
         # Verify the effective sshd config; under set -e a miss blocks the ready marker.
         "  - sshd -T | grep -qx 'passwordauthentication no'",

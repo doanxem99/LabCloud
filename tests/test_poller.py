@@ -7,7 +7,7 @@ from conftest import make_machine
 from labcloud.alerts import AlertEvent
 from labcloud.guest import Probe
 from labcloud.poller import Poller, format_event
-from labcloud.repo import set_machine
+from labcloud.repo import get_machine, get_meta, set_machine
 from labcloud.telegram import send_telegram
 
 HEALTHY = Probe(True, 10, True, 0, None)
@@ -229,6 +229,91 @@ def test_run_forever_survives_iteration_errors(conn, settings, monkeypatch):
         p.run_forever()
     assert calls == [1, 1, 1]
     assert sleeps == [7, 7, 7]
+
+
+def test_poller_records_health_and_heartbeat(conn, settings, user_id):
+    mid, _ = make_machine(conn, user_id, "health")
+    set_machine(conn, mid, "running", now=1)
+    p = Poller(
+        conn,
+        settings,
+        probe=lambda *a, **k: Probe(True, 43, True, 0, None),
+        notifier=lambda s, text: True,
+        now=lambda: 100,
+    )
+    p.run_once()
+    row = get_machine(conn, mid)
+    assert (row["checked_at"], row["disk_pct"]) == (100, 43)
+    assert get_meta(conn, "poller_heartbeat") == "100"
+
+
+def test_poller_records_health_on_unreachable_probe(conn, settings, user_id):
+    mid, _ = make_machine(conn, user_id, "health")
+    set_machine(conn, mid, "running", now=1)
+    clock = [100]
+    p = Poller(
+        conn,
+        settings,
+        probe=lambda *a, **k: Probe(False, None, None, None, "refused"),
+        notifier=lambda s, text: True,
+        now=lambda: clock[0],
+    )
+    p.run_once()
+    row = get_machine(conn, mid)
+    assert (row["checked_at"], row["disk_pct"]) == (100, None)
+    clock[0] = 160
+    p.run_once()
+    row = get_machine(conn, mid)
+    assert (row["checked_at"], row["disk_pct"]) == (160, None)
+
+
+def test_poller_records_health_on_probe_exception(conn, settings, user_id):
+    mid, _ = make_machine(conn, user_id, "health")
+    set_machine(conn, mid, "running", now=1)
+
+    def boom(*a, **k):
+        raise RuntimeError("ssh exploded")
+
+    p = Poller(
+        conn,
+        settings,
+        probe=boom,
+        notifier=lambda s, text: True,
+        now=lambda: 100,
+    )
+    p.run_once()
+    row = get_machine(conn, mid)
+    assert (row["checked_at"], row["disk_pct"]) == (100, None)
+
+
+def test_poller_skips_intentionally_stopped_and_keeps_health(
+    conn, settings, user_id
+):
+    mid, _ = make_machine(conn, user_id, "stopped")
+    set_machine(
+        conn,
+        mid,
+        "stopped",
+        now=1,
+        autostart=0,
+        checked_at=50,
+        disk_pct=12,
+    )
+    probed = []
+    sent = []
+    p = Poller(
+        conn,
+        settings,
+        probe=lambda *a, **k: probed.append(a) or HEALTHY,
+        notifier=lambda s, text: sent.append(text) or True,
+        now=lambda: 100,
+    )
+    assert p.run_once() == 0
+    p.run_once()
+    assert probed == [] and sent == []
+    row = get_machine(conn, mid)
+    assert (row["checked_at"], row["disk_pct"]) == (50, 12)
+    assert get_meta(conn, "poller_heartbeat") == "100"
 
 
 def test_send_telegram_posts_and_logs_sent(settings, monkeypatch, caplog):

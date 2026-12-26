@@ -76,14 +76,33 @@ def test_runcmd_fails_loudly_first_and_marks_ready_last():
     assert cmds[-1] == "touch /var/lib/labcloud/ready"
     assert "ufw --force enable" in cmds
     assert "sshd -T | grep -qx 'passwordauthentication no'" in cmds
+    assert "systemctl daemon-reload" in cmds
     assert cmds.index("command -v ufw unattended-upgrade") < cmds.index("ufw default deny incoming")
     assert cmds.index("ufw --force enable") < cmds.index("sshd -T | grep -qx 'passwordauthentication no'")
+    assert cmds.index("systemctl daemon-reload") < cmds.index(
+        "touch /var/lib/labcloud/ready"
+    )
     assert cmds.index("sshd -T | grep -qx 'passwordauthentication no'") < cmds.index(
         "touch /var/lib/labcloud/ready"
     )
     assert "systemctl reload ssh || systemctl restart ssh" in cmds
     assert "systemctl reload ssh" not in cmds
     assert not any(cmd.startswith("apt") or "install" in cmd for cmd in cmds)
+
+
+def test_user_data_configures_tty1_rescue_autologin_and_keeps_ssh_key_only():
+    ud = _user_data(ssh_user="alice")
+    assert "/etc/systemd/system/getty@tty1.service.d/autologin.conf" in ud
+    assert (
+        "      [Service]\n"
+        "      ExecStart=\n"
+        "      ExecStart=-/sbin/agetty --autologin alice --noclear %I $TERM\n"
+        in ud
+    )
+    assert "ssh_pwauth: false" in ud
+    assert "PasswordAuthentication no" in ud
+    assert "KbdInteractiveAuthentication no" in ud
+    assert "autologin alice" in ud
 
 
 def test_ports_always_include_22_and_are_deduplicated():

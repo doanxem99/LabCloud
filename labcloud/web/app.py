@@ -39,6 +39,7 @@ from labcloud.security import (
     verify_password,
 )
 from labcloud.validate import (
+    SIZES,
     parse_ports,
     resolve_size,
     size_options,
@@ -50,6 +51,7 @@ from labcloud.validate import (
 
 COOKIE_NAME = "labcloud_session"
 LOGIN_URL = "/login"
+HEARTBEAT_STALE_S = 300
 
 log = logging.getLogger(__name__)
 TEMPLATES_DIR = Path(__file__).with_name("templates")
@@ -79,6 +81,45 @@ def _created_label(created_at: int) -> str:
 
 def _extra_ports(machine: sqlite3.Row) -> list[int]:
     return json.loads(machine["extra_ports"] or "[]")
+
+
+def _age_label(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds} s ago"
+    if seconds < 3600:
+        return f"{seconds // 60} min ago"
+    return f"{seconds // 3600} h ago"
+
+
+def _health_label(machine: sqlite3.Row, now: int) -> str:
+    checked_at = machine["checked_at"]
+    disk_pct = machine["disk_pct"]
+    if checked_at is None or disk_pct is None:
+        return ""
+    age = max(0, now - checked_at)
+    return f"Checked {_age_label(age)}, disk {disk_pct} %"
+
+
+def _heartbeat_warnings(conn: sqlite3.Connection, now: int) -> list[str]:
+    warnings = []
+    for label, key in (
+        ("Provisioner", "provisioner_heartbeat"),
+        ("Poller", "poller_heartbeat"),
+    ):
+        age = repo.heartbeat_age(conn, key, now)
+        if age is None:
+            warnings.append(f"{label} not running.")
+        elif age > HEARTBEAT_STALE_S:
+            warnings.append(f"{label} last seen {_age_label(max(0, age))}.")
+    return warnings
+
+
+def _size_key(machine: sqlite3.Row) -> str:
+    actual = (machine["vcpu"], machine["ram_mb"], machine["disk_gb"])
+    for name, spec in SIZES.items():
+        if (spec.vcpu, spec.ram_mb, spec.disk_gb) == actual:
+            return name
+    return "small"
 
 
 def _form_values(**fields: str) -> dict[str, str]:
@@ -128,7 +169,12 @@ def _new_form_response(
     selected_key_ids: list[str] | None = None,
 ):
     desktop_ready = repo.get_meta(conn, "desktop_image_ready") == "1"
+    sizes = size_options(desktop_ready)
     ssh_keys = repo.list_ssh_keys(conn, user["id"])
+    used_machines = repo.machine_count_for_user(conn, user["id"])
+    settings = request.app.state.settings
+    budget_mb = settings.guest_ram_budget_mb
+    free_mb = max(0, budget_mb - repo.reserved_ram_mb(conn))
     if selected_key_ids is None:
         selected = {str(key["id"]) for key in ssh_keys}
     else:
@@ -143,10 +189,18 @@ def _new_form_response(
         {
             "user": user,
             "page_title": "New machine",
-            "sizes": size_options(desktop_ready),
+            "sizes": sizes,
             "values": values or _form_values(),
             "ssh_keys": ssh_keys,
             "selected_key_ids": selected,
+            "used_machines": used_machines,
+            "per_user_limit": settings.per_user_limit,
+            "free_mb": free_mb,
+            "free_gb": _ram_gb(free_mb),
+            "budget_gb": _ram_gb(budget_mb),
+            "any_size_disabled": any(
+                spec.ram_mb > free_mb for spec in sizes.values()
+            ),
             "error": error,
         },
         status_code=status_code,
@@ -258,24 +312,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request_id = str(uuid.uuid4())
         token = request.cookies.get(COOKIE_NAME)
         data = decode_session(settings.session_secret, token) if token else None
-        if data is not None:
-            conn = connect(settings.db_path)
-            try:
-                user = get_user(conn, data["uid"])
-            finally:
-                conn.close()
-            if user is not None and data["epoch"] == user["session_epoch"]:
-                request.state.user = user
-                request.state.csrf = data["csrf"]
-                path = request.url.path
-                if (
-                    user["must_change_password"]
-                    and path not in ("/account/password", "/logout")
-                    and not path.startswith("/static/")
-                ):
-                    redirect = RedirectResponse("/account/password", status_code=303)
-                    redirect.headers["X-Frame-Options"] = "DENY"
-                    return redirect
+        conn = connect(settings.db_path)
+        try:
+            request.state.heartbeat_warnings = _heartbeat_warnings(
+                conn, int(time.time())
+            )
+            user = get_user(conn, data["uid"]) if data is not None else None
+        finally:
+            conn.close()
+        if (
+            user is not None
+            and not user["disabled"]
+            and data["epoch"] == user["session_epoch"]
+        ):
+            request.state.user = user
+            request.state.csrf = data["csrf"]
+            path = request.url.path
+            if (
+                user["must_change_password"]
+                and path not in ("/account/password", "/logout")
+                and not path.startswith("/static/")
+            ):
+                redirect = RedirectResponse("/account/password", status_code=303)
+                redirect.headers["X-Frame-Options"] = "DENY"
+                return redirect
         response = await call_next(request)
         response.headers["X-Frame-Options"] = "DENY"
         user = request.state.user
@@ -336,7 +396,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user = get_user_by_username(conn, username)
         password_hash = user["password_hash"] if user is not None else DUMMY_PASSWORD_HASH
         password_ok = verify_password(password, password_hash)
-        if user is None or not password_ok:
+        if user is None or not password_ok or user["disabled"]:
             add_audit(
                 conn,
                 user["id"] if user is not None else None,
@@ -531,6 +591,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         conn: sqlite3.Connection = Depends(db_conn),
     ):
         is_admin = user["role"] == "admin"
+        now = int(time.time())
         rows = repo.list_machines(conn, None if is_admin else user["id"])
         owners = (
             {row["id"]: row["username"] for row in repo.list_users(conn)}
@@ -569,12 +630,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     alert["check"] == "reachable"
                     for alert in alerts_by_machine[row["id"]]
                 ),
+                "health": _health_label(row, now),
             }
             for row in rows
         ]
         poll_machines = any(
             row["state"] in ("creating", "deleting") for row in rows
         )
+        used_machines = repo.machine_count_for_user(conn, user["id"])
+        budget_mb = settings.guest_ram_budget_mb
+        free_mb = max(0, budget_mb - repo.reserved_ram_mb(conn))
         return templates.TemplateResponse(
             request,
             "machines.html",
@@ -584,16 +649,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "machines": items,
                 "is_admin": is_admin,
                 "poll_machines": poll_machines,
+                "used_machines": used_machines,
+                "per_user_limit": settings.per_user_limit,
+                "free_gb": _ram_gb(free_mb),
+                "budget_gb": _ram_gb(budget_mb),
             },
         )
 
     @app.get("/machines/new")
     def machine_new(
         request: Request,
+        name: str = "",
+        size: str = "",
         user: sqlite3.Row = Depends(login_required),
         conn: sqlite3.Connection = Depends(db_conn),
     ):
-        return _new_form_response(request, user, conn)
+        values = _form_values(name=name.strip(), size=size or "small")
+        if values["size"] not in SIZES:
+            values["size"] = "small"
+        return _new_form_response(request, user, conn, values=values)
 
     @app.post("/machines")
     def machine_create(
@@ -744,6 +818,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else ""
         )
         ssh_unreachable = any(alert["check"] == "reachable" for alert in alerts)
+        extra_ports = _extra_ports(machine)
+        tunnel_commands = [
+            f"ssh -N -L {port}:localhost:{port} -p {machine['ssh_port']}"
+            f" {machine['ssh_user']}@{ssh_host}"
+            for port in extra_ports
+            if machine["ssh_port"] is not None
+        ]
         return templates.TemplateResponse(
             request,
             "machine_detail.html",
@@ -753,13 +834,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "machine": machine,
                 "size": _size_label(machine),
                 "created": _created_label(machine["created_at"]),
-                "extra_ports": _extra_ports(machine),
+                "extra_ports": extra_ports,
                 "ssh_command": ssh_command,
                 "ssh_host_warning": not bool(settings.ssh_host),
                 "ssh_unreachable": ssh_unreachable,
                 "alerts": alerts,
                 "is_admin": user["role"] == "admin",
                 "owner": owner["username"] if owner is not None else "unknown",
+                "tunnel_commands": tunnel_commands,
             },
         )
 
@@ -823,6 +905,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if user is not None and (
                 data["epoch"] != user["session_epoch"]
                 or user["must_change_password"]
+                or user["disabled"]
             ):
                 user = None
             machine = repo.get_machine(conn, machine_id) if user is not None else None
@@ -923,6 +1006,108 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         add_audit(conn, user["id"], "delete", machine_id)
         return RedirectResponse("/machines", status_code=303)
 
+    def _lifecycle_redirect(machine_id: int, success: str):
+        return RedirectResponse(
+            _flash_url(f"/machines/{machine_id}", success), status_code=303
+        )
+
+    @app.post("/machines/{machine_id}/stop")
+    def machine_stop(
+        machine_id: int,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        _visible_machine(conn, machine_id, user)
+        try:
+            repo.request_stop(conn, machine_id)
+        except repo.NotFound:
+            raise HTTPException(
+                status_code=409, detail="Only a running machine can be stopped."
+            ) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return _lifecycle_redirect(machine_id, "Stop requested.")
+
+    @app.post("/machines/{machine_id}/start")
+    def machine_start(
+        machine_id: int,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        _visible_machine(conn, machine_id, user)
+        limits = repo.Limits(
+            per_user_limit=settings.per_user_limit,
+            ram_budget_mb=settings.guest_ram_budget_mb,
+            port_start=settings.ssh_port_start,
+            port_end=settings.ssh_port_end,
+        )
+        try:
+            repo.request_start(conn, machine_id, limits)
+        except repo.QuotaExceeded:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Quota reached: not enough host RAM is free to start this"
+                    " machine. Stop another machine, then try again."
+                ),
+            ) from None
+        except repo.NotFound:
+            raise HTTPException(
+                status_code=409, detail="Only a stopped machine can be started."
+            ) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return _lifecycle_redirect(machine_id, "Start requested.")
+
+    @app.post("/machines/{machine_id}/restart")
+    def machine_restart(
+        machine_id: int,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        _visible_machine(conn, machine_id, user)
+        try:
+            repo.request_restart(conn, machine_id)
+        except repo.NotFound:
+            raise HTTPException(
+                status_code=409, detail="Only a running machine can be restarted."
+            ) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return _lifecycle_redirect(machine_id, "Restart requested.")
+
+    @app.post("/machines/{machine_id}/create-again")
+    def machine_create_again(
+        machine_id: int,
+        user: sqlite3.Row = Depends(login_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        machine = _visible_machine(conn, machine_id, user)
+        if machine["state"] != "failed":
+            raise HTTPException(
+                status_code=409,
+                detail="Only a failed machine can be created again.",
+            )
+        size = _size_key(machine)
+        try:
+            original = repo.release_failed_name(conn, machine_id)
+        except repo.NotFound:
+            raise HTTPException(
+                status_code=409,
+                detail="Only a failed machine can be created again.",
+            ) from None
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        target = (
+            f"/machines/new?name={quote(original, safe='')}"
+            f"&size={quote(size, safe='')}"
+        )
+        return RedirectResponse(target, status_code=303)
+
     @app.post("/keys/preview")
     def key_preview(
         pubkey: str = Form(""),
@@ -955,6 +1140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "username": row["username"],
                 "role": row["role"],
                 "must_change_password": row["must_change_password"],
+                "disabled": row["disabled"],
                 "machines": repo.machine_count_for_user(conn, row["id"]),
             }
             for row in repo.list_users(conn)
@@ -1049,6 +1235,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             conn,
             created_credentials={"username": target["username"], "password": otp},
         )
+
+    def _set_disabled(
+        target_id: int,
+        disabled: bool,
+        user: sqlite3.Row,
+        conn: sqlite3.Connection,
+    ):
+        target = repo.get_user(conn, target_id)
+        if target is None:
+            raise HTTPException(status_code=404, detail="user not found")
+        try:
+            repo.set_user_disabled(
+                conn, target_id, disabled, actor_id=user["id"]
+            )
+        except repo.NotFound:
+            raise HTTPException(status_code=404, detail="user not found") from None
+        except repo.Forbidden:
+            raise HTTPException(
+                status_code=400, detail="cannot disable your own account"
+            ) from None
+        action = "user_disable" if disabled else "user_enable"
+        add_audit(conn, user["id"], action, detail=target["username"])
+        message = "User disabled." if disabled else "User enabled."
+        return RedirectResponse(_flash_url("/admin/users", message), status_code=303)
+
+    @app.post("/admin/users/{target_id}/disable")
+    def admin_disable_user(
+        request: Request,
+        target_id: int,
+        user: sqlite3.Row = Depends(admin_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        return _set_disabled(target_id, True, user, conn)
+
+    @app.post("/admin/users/{target_id}/enable")
+    def admin_enable_user(
+        request: Request,
+        target_id: int,
+        user: sqlite3.Row = Depends(admin_required),
+        conn: sqlite3.Connection = Depends(db_conn),
+        _csrf: None = Depends(verify_csrf),
+    ):
+        return _set_disabled(target_id, False, user, conn)
 
     @app.get("/admin/audit")
     def admin_audit(

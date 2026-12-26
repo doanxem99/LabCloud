@@ -70,6 +70,22 @@ class LibvirtDriver:
             raise LookupError(f"domain {spec.name} is not defined")
         domain.create()
 
+    def stop(self, spec: MachineSpec) -> None:
+        domain = self._lookup(spec)
+        if domain is None:
+            return
+        domain.setAutostart(0)
+        try:
+            domain.destroy()
+        except self._libvirt.libvirtError as error:
+            if domain.state()[0] not in (
+                self._libvirt.VIR_DOMAIN_SHUTOFF,
+                self._libvirt.VIR_DOMAIN_CRASHED,
+            ):
+                raise RuntimeError(
+                    f"cannot stop domain {spec.name}: {error}"
+                ) from error
+
     def state(self, spec: MachineSpec) -> str:
         # Only a truly absent domain is "missing". Every other libvirt error is
         # transient and must reach the caller, which leaves the machine running.
